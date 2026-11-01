@@ -47,3 +47,7 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 43. Consolidate drops a `narrower_than` judgment that has no direction instead of guessing one.
 44. A link item with no candidate pairs still gets an `item_done` (zero calls) and is marked processed.
 45. Pipeline response DTOs ignore unknown JSON fields rather than failing the whole response.
+46. The review queue sorts a missing confidence as 0.0.
+47. `cog review --type handle` means handle_label + handle_member; `relation` excludes `in_tension_with`, and `tension` is exactly `in_tension_with`.
+48. Refine input is `predicate` or `predicate:subtype`; a replacement that fails validation is not written, but the `refine` adjudication is still recorded (without a replacement).
+49. `run_review` takes injectable `ask`/`say` callables (defaulting to `input`/`print`) so the manual fixture check can be scripted.

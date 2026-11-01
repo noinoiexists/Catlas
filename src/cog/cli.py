@@ -10,6 +10,7 @@ import typer
 from . import config as config_mod
 from . import embed as embed_mod
 from . import projection
+from . import review as review_mod
 from .pipeline import run as pipeline
 from .importers import chatgpt as chatgpt_importer
 from .importers import claude as claude_importer
@@ -149,6 +150,18 @@ def process(
         typer.confirm("Proceed?", abort=True)
     typer.echo(f"process: {pipeline.run_pipeline(store, only, limit, sample)}")
     store.commit("cog process")
+
+
+@app.command("review")
+def review(
+    n: Annotated[int, typer.Option("--n")] = 20,
+    type_filter: Annotated[str, typer.Option("--type")] = "all",
+) -> None:
+    """Review proposed assertions: endorse, reject, refine, unsure, skip."""
+    if type_filter not in review_mod.TYPE_FILTERS:
+        typer.echo(f"--type must be one of: {', '.join(review_mod.TYPE_FILTERS)}", err=True)
+        raise typer.Exit(1)
+    review_mod.run_review(_store(), n=n, type_filter=type_filter)
 
 
 @app.command("add")
