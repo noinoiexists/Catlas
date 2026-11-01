@@ -59,10 +59,21 @@ def load_vocab(home: Path) -> dict:
     return yaml.safe_load(package_vocab()) or {}
 
 
-def origin_key(a: Assertion) -> str:
-    return ids.sha(
-        f"{a.type}{a.predicate}{a.subtype or ''}{sorted(a.subject)}{sorted(a.object)}"
+def origin_key_v1(a: Assertion) -> str:
+    """A19: exact v1 idempotency key. Derived; safe to recompute on rebuild."""
+    payload = (
+        "v1\n"
+        + a.type
+        + "\n"
+        + a.predicate
+        + "\n"
+        + (a.subtype or "")
+        + "\n"
+        + ",".join(sorted(set(a.subject)))
+        + "\n"
+        + ",".join(sorted(set(a.object)))
     )
+    return ids.sha(payload)
 
 
 def compute_statuses(
@@ -201,9 +212,12 @@ def validate(a: Assertion, ctx: ValidatorContext) -> tuple[list[str], list[str]]
 
     # V10 (A2)
     if a.by.kind == "agent":
-        key = origin_key(a)
+        key = origin_key_v1(a)
         for other in ctx.assertions.values():
-            if origin_key(other) == key and ctx.statuses.get(other.id, "proposed") != "rejected":
+            if (
+                origin_key_v1(other) == key
+                and ctx.statuses.get(other.id, "proposed") != "rejected"
+            ):
                 violations.append("duplicate")
                 break
 

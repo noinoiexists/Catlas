@@ -65,6 +65,27 @@ def test_propose_rejects_a_fabricated_quote(fresh_home, tmp_path):
     assert any(v.startswith("V2") for v in result["violations"])
 
 
+def test_propose_mints_repeatable_sentinels(fresh_home, tmp_path):
+    span_id, text = _setup(fresh_home, tmp_path)
+    result = propose(
+        {
+            "type": "handle_label",
+            "level": "record",
+            "predicate": "idea",
+            "subject": ["hd_new:first", "hd_new:second"],
+            "label": "memory as a filter",
+            "evidence": [{"span": span_id, "quote": text[:40]}],
+        },
+        client="tester",
+    )
+    assert result["ok"] is True
+    minted = result["minted_handles"]
+    assert set(minted) == {"hd_new:first", "hd_new:second"}
+    assert len(set(minted.values())) == 2
+    stored = [a for a in Store(fresh_home).iter_assertions() if a.id == result["id"]][0]
+    assert set(stored.subject) == set(minted.values())
+
+
 def test_coverage_includes_known_gaps(fresh_home, tmp_path):
     _setup(fresh_home, tmp_path)
     result = coverage()

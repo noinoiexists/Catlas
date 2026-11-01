@@ -34,9 +34,11 @@ def _frontmatter(text: str) -> dict:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def _mtime(path: Path) -> str:
-    return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
+def _mtime(path: Path) -> tuple[str, float]:
+    raw = path.stat().st_mtime
+    return (
+        datetime.fromtimestamp(raw, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        raw,
     )
 
 
@@ -85,16 +87,21 @@ def import_vault(store: Store, vault: Path) -> dict:
             counts["unchanged"] += 1
             continue
 
-        meta: dict = {}
+        mtime_iso, mtime_raw = _mtime(path)
+        meta: dict = {"mtime": mtime_raw}
         if not prior:
             day = _frontmatter_day(text)
             if day is not None:
                 expressed_at, precision = day, "day"
             else:
-                expressed_at, precision = _mtime(path), "approx"
-                meta = {"initial_backfill": True}
+                expressed_at, precision = mtime_iso, "approx"
+                meta["initial_backfill"] = True
         else:
-            expressed_at, precision = _mtime(path), "exact"
+            # A15: mtime records a file touch, not a thought.
+            expressed_at, precision = mtime_iso, "approx"
+        repeat = next((trace.id for trace in reversed(prior) if trace.text == text), None)
+        if repeat is not None:
+            meta["repeat_of"] = repeat
 
         kind = "self_report" if rel.split("/", 1)[0] == "self" else "note_revision"
         parent = latest.id if latest is not None else None

@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from . import ids
+from . import ids, projection
 from .store import Store
 
 ROLE_LABEL = {
@@ -24,6 +24,7 @@ def _safe_name(document: str) -> str:
 
 
 def _latest(history: list) -> object:
+    # `history` is already in A13 order; the last childless trace is the head.
     parents = {trace.parent for trace in history if trace.parent}
     heads = [trace for trace in history if trace.id not in parents]
     return (heads or history)[-1]
@@ -47,7 +48,11 @@ def export_md(store: Store, out_dir: Path) -> dict:
     for document in sorted(documents):
         history = sorted(
             documents[document],
-            key=lambda trace: (trace.expressed_at is None, trace.expressed_at or "", trace.id),
+            key=lambda trace: (
+                trace.expressed_at or "",
+                projection.PRECISION_RANK.get(trace.expressed_at_precision, 4),
+                trace.id,
+            ),
         )
         name = _safe_name(document)
         if name in used:

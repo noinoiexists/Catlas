@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from cog import ids
 from cog.models import AgentRef, Assertion, CounterEvidence, Evidence, Scope, Span
 from cog.store import package_vocab
-from cog.validator import ValidatorContext, origin_key, validate
+from cog.validator import ValidatorContext, origin_key_v1, validate
 
 VOCAB = yaml.safe_load(package_vocab())
 
@@ -153,7 +153,7 @@ def test_v10_blocks_duplicates_unless_rejected():
 def test_v10_ignores_agent_name():
     a = assertion(id="as_a", by=AgentRef(kind="agent", agent="link-1"))
     b = assertion(id="as_b", by=AgentRef(kind="agent", agent="extract-1"))
-    assert origin_key(a) == origin_key(b)
+    assert origin_key_v1(a) == origin_key_v1(b)
 
 
 def test_new_handle_label_may_use_a_new_handle_id():

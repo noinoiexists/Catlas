@@ -196,7 +196,7 @@ def test_judged_pairs_are_not_represented(fresh_home, tmp_path, fake_llm):
     run_pipeline(store)
 
     judged = judged_pairs(fresh_home)
-    assert (span_a[0], span_b[0]) in judged
+    assert projection.canonical_pair(span_a[0], span_b[0]) in judged
 
     trace_id = sqlite3.connect(fresh_home / "derived" / "index.sqlite").execute(
         "SELECT trace FROM spans WHERE id = ?", (span_a[0],)

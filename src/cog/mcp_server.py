@@ -11,7 +11,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.fastmcp import FastMCP
 from pydantic import ValidationError
 
 from . import config as config_mod
@@ -87,13 +87,13 @@ def _span_list(conn: sqlite3.Connection, trace_id: str) -> list[dict]:
 def search(
     query=None, mode="hybrid", author="self", kinds=None, channels=None, time_from=None,
     time_to=None, handle_id=None, include_noncurrent=False, include_side_branches=False,
-    limit=20, seed=0,
+    limit=20, seed=0, at_or_before=None, exclude_spans=None,
 ) -> dict:
     return _search(
         query=query, mode=mode, author=author, kinds=kinds, channels=channels,
         time_from=time_from, time_to=time_to, handle_id=handle_id,
         include_noncurrent=include_noncurrent, include_side_branches=include_side_branches,
-        limit=limit, seed=seed,
+        limit=limit, seed=seed, at_or_before=at_or_before, exclude_spans=exclude_spans,
     )
 
 
@@ -130,7 +130,8 @@ def context(id: str, window: int = 2) -> dict:
         child_traces = [
             {"trace": row[0], "spans": _span_list(conn, row[0])}
             for row in conn.execute(
-                "SELECT id FROM traces WHERE parent = ? ORDER BY id", (trace_id,)
+                f"SELECT id FROM traces tr WHERE parent = ? ORDER BY {projection.trace_order('tr')}",
+                (trace_id,),
             )
         ]
         revisions = {"previous": None, "next": None}
@@ -189,7 +190,12 @@ def _revision_chain(rows: list[dict]) -> list[dict]:
     ordered: list[dict] = []
     seen: set[str] = set()
     for head in sorted(
-        heads, key=lambda r: (r["expressed_at"] is None, r["expressed_at"] or "", r["id"])
+        heads,
+        key=lambda r: (
+            r["expressed_at"] or "",
+            projection.PRECISION_RANK.get(r["precision"], 4),
+            r["id"],
+        ),
     ):
         chain = []
         current = head
@@ -207,8 +213,7 @@ def document(document_id: str, diff: bool = False, max_chars: int = 20000) -> di
         rows = [
             dict(row)
             for row in conn.execute(
-                "SELECT * FROM traces WHERE document = ?"
-                " ORDER BY (expressed_at IS NULL), expressed_at, rowid",
+                f"SELECT * FROM traces tr WHERE document = ? ORDER BY {projection.trace_order('tr')}",
                 (document_id,),
             )
         ]
@@ -300,9 +305,11 @@ def _handle_members(conn, handle: str) -> list[dict]:
             " LEFT JOIN assertion_refs re ON re.assertion = a.id AND re.role = 'evidence'"
             "      AND re.ref = rsub.ref"
             " JOIN spans s ON s.id = rsub.ref"
+            " JOIN traces t ON t.id = s.trace"
             " WHERE a.type = 'handle_member' AND ro.ref = ?"
-            " AND st.status NOT IN ('rejected','superseded')"
-            " ORDER BY s.first_seen_at, s.id",
+            f" AND {projection.active_sql('st')}"
+            f" ORDER BY COALESCE(s.first_seen_at, ''), {projection.precision_case('t')},"
+            " t.id, s.seq, s.id",
             (handle,),
         )
     ]
@@ -310,7 +317,7 @@ def _handle_members(conn, handle: str) -> list[dict]:
 
 def _handle_status(conn, handle: str) -> str:
     labels = _handle_labels(conn, handle)
-    active = [label for label in labels if label["status"] not in ("rejected", "superseded")]
+    active = [label for label in labels if label["status"] in projection.ACTIVE_STATUSES]
     if active:
         return active[-1]["status"]
     return "rejected" if labels else "unlabeled"
@@ -352,7 +359,7 @@ def handles(query=None, handle_id=None, limit=50) -> dict:
             members = _handle_members(conn, handle)
             active_label = next(
                 (label for label in reversed(labels)
-                 if label["status"] not in ("rejected", "superseded")),
+                 if label["status"] in projection.ACTIVE_STATUSES),
                 None,
             )
             merges = conn.execute(
@@ -472,14 +479,16 @@ def assertions(about=None, type=None, predicate=None, status=None, include_rejec
 
 def _period_expr(granularity: str) -> str:
     ts = "s.first_seen_at"
-    if granularity == "month":
+    if granularity == "day":
+        expr = f"substr({ts}, 1, 10)"
+    elif granularity == "month":
         expr = f"substr({ts}, 1, 7)"
     elif granularity == "quarter":
         expr = f"substr({ts}, 1, 4) || '-Q' || ((CAST(substr({ts}, 6, 2) AS INTEGER) - 1) / 3 + 1)"
     elif granularity == "year":
         expr = f"substr({ts}, 1, 4)"
     else:
-        raise ValueError("granularity must be month, quarter or year")
+        raise ValueError("granularity must be day, month, quarter or year")
     return f"CASE WHEN {ts} IS NULL THEN 'undated' ELSE {expr} END"
 
 
@@ -505,13 +514,19 @@ def timeline(query=None, handle_id=None, granularity="month", channels=None) -> 
 
         totals: dict[str, int] = {}
         per_channel: dict[str, dict[str, int]] = {}
+        precision_by_period: dict[str, str] = {}
         for row in conn.execute(
-            f"SELECT {period} AS period, s.channel, COUNT(*) FROM spans s WHERE {base}"
-            " GROUP BY 1, 2 ORDER BY 1, 2",
+            f"SELECT {period} AS period, s.channel, t.precision, COUNT(*) FROM spans s"
+            " JOIN traces t ON t.id = s.trace"
+            f" WHERE {base} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
             params,
         ):
-            totals[row[0]] = totals.get(row[0], 0) + row[2]
-            per_channel.setdefault(row[0], {})[row[1]] = row[2]
+            totals[row[0]] = totals.get(row[0], 0) + row[3]
+            per_channel.setdefault(row[0], {})[row[1]] = row[3]
+            rank = projection.PRECISION_RANK.get(row[2], 4)
+            current = projection.PRECISION_RANK.get(precision_by_period.get(row[0], "exact"), 0)
+            if rank > current:
+                precision_by_period[row[0]] = row[2]
 
         tokens = _tokens(query) if query else []
         matched: dict[str, int] = {}
@@ -539,6 +554,7 @@ def timeline(query=None, handle_id=None, granularity="month", channels=None) -> 
         for period_key in sorted(set(totals) | set(matched)):
             total = totals.get(period_key, 0)
             hits = matched.get(period_key, 0)
+            precision = precision_by_period.get(period_key, "unknown")
             rows.append(
                 {
                     "period": period_key,
@@ -546,6 +562,8 @@ def timeline(query=None, handle_id=None, granularity="month", channels=None) -> 
                     "total": total,
                     "ratio": (hits / total) if total else 0.0,
                     "channels": per_channel.get(period_key, {}),
+                    "precision": precision,
+                    "low_precision": projection.PRECISION_RANK.get(precision, 4) > 0,
                 }
             )
         return {
@@ -596,9 +614,10 @@ def coverage(time_from=None, time_to=None) -> dict:
                 "SELECT COUNT(*) FROM (SELECT DISTINCT s.trace FROM spans s"
                 " WHERE s.is_canonical = 1 AND s.author = 'self'"
                 " AND NOT EXISTS (SELECT 1 FROM processed p"
-                "                 WHERE p.agent = ? AND p.trace = s.trace))",
+                "                 WHERE p.agent = ? AND p.unit = 'trace:' || s.trace))",
                 (agent,),
             ).fetchone()[0]
+        pending_consolidation = len(projection.pending_handles(conn))
     finally:
         conn.close()
 
@@ -609,6 +628,7 @@ def coverage(time_from=None, time_to=None) -> dict:
         "channel_ranges": ranges,
         "known_gaps": known_gaps,
         "unprocessed": unprocessed,
+        "pending_consolidation": pending_consolidation,
         "unembedded": unembedded,
         "scope": _scope({"time_from": time_from, "time_to": time_to}),
     }
@@ -639,8 +659,18 @@ def propose(assertion: dict, client="unknown") -> dict:
     data["supersedes"] = None
     vocab = validator.load_vocab(store.home)
     data["vocab_version"] = str(vocab.get("version", "1"))
-    if data.get("type") == "handle_label" and data.get("subject") == ["hd_new"]:
-        data["subject"] = [ids.new_id("hd_")]
+
+    minted: dict[str, str] = {}
+    if data.get("type") == "handle_label" and isinstance(data.get("subject"), list):
+        # A17: hd_new / hd_new:<slug> sentinels, repeatable and each minted once.
+        subject = []
+        for ref in data["subject"]:
+            if isinstance(ref, str) and (ref == "hd_new" or ref.startswith("hd_new:")):
+                minted.setdefault(ref, ids.new_id("hd_"))
+                subject.append(minted[ref])
+            else:
+                subject.append(ref)
+        data["subject"] = subject
 
     try:
         record = Assertion.model_validate(data)
@@ -655,12 +685,12 @@ def propose(assertion: dict, client="unknown") -> dict:
     store.append("assertions", [record])
     projection.ingest([record], store.home)
     store.commit("mcp propose")
-    return {"ok": True, "id": record.id, "lint": lint}
+    return {"ok": True, "id": record.id, "lint": lint, "minted_handles": minted}
 
 
 # ---------------------------------------------------------------- wrappers
 
-mcp = MCPServer("cog", instructions=INSTRUCTIONS)
+mcp = FastMCP("cog", instructions=INSTRUCTIONS)
 
 
 @mcp.tool(name="search")
@@ -670,9 +700,11 @@ def search_tool(
     time_from: str | None = None, time_to: str | None = None,
     handle_id: str | None = None, include_noncurrent: bool = False,
     include_side_branches: bool = False, limit: int = 20, seed: int = 0,
+    at_or_before: str | None = None, exclude_spans: list[str] | None = None,
 ) -> dict:
     return search(query, mode, author, kinds, channels, time_from, time_to, handle_id,
-                  include_noncurrent, include_side_branches, limit, seed)
+                  include_noncurrent, include_side_branches, limit, seed,
+                  at_or_before, exclude_spans)
 
 
 @mcp.tool(name="context")

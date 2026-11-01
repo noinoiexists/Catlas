@@ -47,7 +47,7 @@ def _handle_rows(conn: sqlite3.Connection) -> list[dict]:
                 (handle,),
             )
         ]
-        active = [label for label in labels if label["status"] not in ("rejected", "superseded")]
+        active = [label for label in labels if label["status"] in projection.ACTIVE_STATUSES]
         chosen = active[-1] if active else (labels[-1] if labels else None)
         members = _member_rows(conn, handle)
         rows.append(
@@ -79,9 +79,11 @@ def _member_rows(conn: sqlite3.Connection, handle: str) -> list[dict]:
             " JOIN assertion_refs ro ON ro.assertion = a.id AND ro.role = 'object'"
             " JOIN assertion_status st ON st.id = a.id"
             " JOIN spans s ON s.id = rsub.ref"
+            " JOIN traces t ON t.id = s.trace"
             " WHERE a.type = 'handle_member' AND ro.ref = ?"
-            " AND st.status NOT IN ('rejected', 'superseded')"
-            " ORDER BY s.first_seen_at, s.id",
+            f" AND {projection.active_sql('st')}"
+            f" ORDER BY COALESCE(s.first_seen_at, ''), {projection.precision_case('t')},"
+            " t.id, s.seq, s.id",
             (handle,),
         )
     ]

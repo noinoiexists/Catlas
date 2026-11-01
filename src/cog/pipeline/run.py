@@ -1,4 +1,4 @@
-"""Pipeline orchestration and run records (PLAN §13)."""
+"""Pipeline orchestration and run records (PLAN §13, amended by A10-A18)."""
 
 from __future__ import annotations
 
@@ -22,12 +22,19 @@ CONSOLIDATE = "consolidate-1"
 
 
 def _chrono(trace):
-    return (trace.expressed_at is None, trace.expressed_at or "", trace.id)
+    """A13: one ordering key, with precision rank breaking timestamp ties."""
+    return (
+        trace.expressed_at or "",
+        projection.PRECISION_RANK.get(trace.expressed_at_precision, 4),
+        trace.id,
+    )
 
 
 def _merge_usage(total: dict, usage: dict) -> None:
     for key, value in usage.items():
-        if isinstance(value, (int, float)):
+        if key == "response_format":
+            total[key] = total.get(key, True) and bool(value)
+        elif isinstance(value, (int, float)):
             total[key] = total.get(key, 0) + value
 
 
@@ -36,13 +43,22 @@ def pending_traces(store: Store, agent: str) -> list:
     try:
         rows = conn.execute(
             "SELECT DISTINCT s.trace FROM spans s WHERE s.is_canonical = 1 AND s.author = 'self'"
-            " AND NOT EXISTS (SELECT 1 FROM processed p WHERE p.agent = ? AND p.trace = s.trace)",
+            " AND NOT EXISTS (SELECT 1 FROM processed p"
+            "                 WHERE p.agent = ? AND p.unit = 'trace:' || s.trace)",
             (agent,),
         ).fetchall()
     finally:
         conn.close()
     wanted = {row[0] for row in rows}
     return sorted((t for t in store.iter_traces() if t.id in wanted), key=_chrono)
+
+
+def pending_consolidation(store: Store) -> list[dict]:
+    conn = projection.connect(store.home)
+    try:
+        return projection.pending_handles(conn)
+    finally:
+        conn.close()
 
 
 def _select(traces: list, limit: int | None, sample: int | None) -> list:
@@ -65,19 +81,20 @@ def plan(store: Store, only: str | None = None, limit: int | None = None, sample
     link_ids = {t.id for t in link_pending}
     extract_items = [t for t in selected if t.id in extract_ids]
     link_items = [t for t in selected if t.id in link_ids]
+    consolidation = pending_consolidation(store) if only in (None, "consolidate") else []
 
     link_calls = 0
     for trace in link_items:  # DECISION: estimate counts one call per group of <=3 spans.
         count = len(self_spans(store.home, trace.id))
         link_calls += math.ceil(count / 3) if count else 0
-    consolidate_calls = len(extract_items) if only in (None, "consolidate") else 0
     return {
         "extract_items": extract_items,
         "link_items": link_items,
+        "pending_handles": consolidation,
         "extract_calls": len(extract_items),
         "link_calls": link_calls,
-        "consolidate_calls": consolidate_calls,
-        "total_calls": len(extract_items) + link_calls + consolidate_calls,
+        "consolidate_calls": len(consolidation),
+        "total_calls": len(extract_items) + link_calls + len(consolidation),
     }
 
 
@@ -113,9 +130,11 @@ def _accept(ctx, assertions, errors) -> list:
 
 
 def _write_item(store: Store, assertions: list, record: RunRecord) -> list:
-    store.append_many([("assertions", assertions), ("runs", [record])])
-    projection.ingest(assertions + [record], store.home)
-    return assertions
+    # A18: within one item, append proposals in origin_key_v1 order.
+    ordered = sorted(assertions, key=validator.origin_key_v1)
+    store.append_many([("assertions", ordered), ("runs", [record])])
+    projection.ingest(ordered + [record], store.home)
+    return ordered
 
 
 def _extract_phase(store, items, llm, vocab, version, model) -> dict:
@@ -124,7 +143,7 @@ def _extract_phase(store, items, llm, vocab, version, model) -> dict:
     run_id = ids.new_id("run_")
     store.append(
         "runs",
-        [RunRecord(id=run_id, ts=ids.utc_now(), event="run_start", agent=EXTRACT,
+        [RunRecord(id=run_id, ts=ids.utc_now(), event="run_start", agent=EXTRACT, run=run_id,
                    model=model, prompt_sha=prompt_sha)],
     )
     by = AgentRef(kind="agent", agent=EXTRACT, model=model, prompt_sha=prompt_sha, run=run_id)
@@ -162,7 +181,6 @@ def _extract_phase(store, items, llm, vocab, version, model) -> dict:
 
     totals: dict = {}
     assertions_total = 0
-    new_handles: list[dict] = []
     for job, (outcome, error) in zip(jobs, outcomes):
         errors: list[str] = []
         assertions = []
@@ -178,30 +196,20 @@ def _extract_phase(store, items, llm, vocab, version, model) -> dict:
         accepted = _accept(ctx, assertions, errors)
         record = RunRecord(
             id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent=EXTRACT,
-            model=model, prompt_sha=prompt_sha, trace=job["trace"].id,
-            errors=errors, usage=dict(usage),
+            run=run_id, unit=f"trace:{job['trace'].id}", trace=job["trace"].id,
+            model=model, prompt_sha=prompt_sha, errors=errors, usage=dict(usage),
         )
         _write_item(store, accepted, record)
-        for item in accepted:
-            if item.type == "handle_label":
-                new_handles.append(
-                    {"id": item.subject[0], "label": item.label, "kind": item.predicate}
-                )
         _merge_usage(totals, usage)
         assertions_total += len(accepted)
 
     store.append(
         "runs",
         [RunRecord(id=ids.new_id("run_"), ts=ids.utc_now(), event="run_end", agent=EXTRACT,
-                   model=model, prompt_sha=prompt_sha, usage=totals)],
+                   run=run_id, model=model, prompt_sha=prompt_sha, usage=totals)],
     )
-    deduped = {handle["id"]: handle for handle in new_handles}
-    return {
-        "items": len(jobs),
-        "assertions": assertions_total,
-        "calls": int(totals.get("calls", 0)),
-        "new_handles": list(deduped.values()),
-    }
+    return {"items": len(jobs), "assertions": assertions_total,
+            "calls": int(totals.get("calls", 0))}
 
 
 def _link_phase(store, items, llm, vocab, version, model) -> dict:
@@ -210,7 +218,7 @@ def _link_phase(store, items, llm, vocab, version, model) -> dict:
     run_id = ids.new_id("run_")
     store.append(
         "runs",
-        [RunRecord(id=run_id, ts=ids.utc_now(), event="run_start", agent=LINK,
+        [RunRecord(id=run_id, ts=ids.utc_now(), event="run_start", agent=LINK, run=run_id,
                    model=model, prompt_sha=prompt_sha)],
     )
     by = AgentRef(kind="agent", agent=LINK, model=model, prompt_sha=prompt_sha, run=run_id)
@@ -225,15 +233,13 @@ def _link_phase(store, items, llm, vocab, version, model) -> dict:
         calls = []
         for group in groups:
             pairs = link_mod.candidate_pairs(store, group, judged)
-            judged.update(pairs)
+            for pair in pairs:
+                judged.add(projection.canonical_pair(*pair))
             trace_pairs.extend(pairs)
             if pairs:
                 meta = link_mod.segment_meta(store, pairs)
                 calls.append(
-                    {
-                        "pairs": pairs,
-                        "user": link_mod.build_user_message(group, pairs, meta),
-                    }
+                    {"pairs": pairs, "user": link_mod.build_user_message(group, pairs, meta)}
                 )
         jobs.append({"trace": trace, "pairs": trace_pairs, "calls": calls})
         flat_calls.extend(calls)
@@ -263,15 +269,15 @@ def _link_phase(store, items, llm, vocab, version, model) -> dict:
                 continue
             obj, call_usage = outcome
             _merge_usage(usage, call_usage)
-            assertions.extend(
-                link_mod.link_assertions(obj, call["pairs"], by, version, errors)
-            )
+            assertions.extend(link_mod.link_assertions(obj, call["pairs"], by, version, errors))
         ctx = validator.context_from_store(store)
         accepted = _accept(ctx, assertions, errors)
+        pair_records = sorted({projection.canonical_pair(*pair) for pair in job["pairs"]})
         record = RunRecord(
             id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent=LINK,
-            model=model, prompt_sha=prompt_sha, trace=job["trace"].id,
-            judged_pairs=job["pairs"], errors=errors, usage=usage,
+            run=run_id, unit=f"trace:{job['trace'].id}", trace=job["trace"].id,
+            model=model, prompt_sha=prompt_sha, judged_pairs=pair_records,
+            errors=errors, usage=usage,
         )
         _write_item(store, accepted, record)
         _merge_usage(totals, usage)
@@ -280,91 +286,79 @@ def _link_phase(store, items, llm, vocab, version, model) -> dict:
     store.append(
         "runs",
         [RunRecord(id=ids.new_id("run_"), ts=ids.utc_now(), event="run_end", agent=LINK,
-                   model=model, prompt_sha=prompt_sha, usage=totals)],
+                   run=run_id, model=model, prompt_sha=prompt_sha, usage=totals)],
     )
-    return {
-        "items": len(jobs),
-        "assertions": assertions_total,
-        "calls": int(totals.get("calls", 0)),
-    }
+    return {"items": len(jobs), "assertions": assertions_total,
+            "calls": int(totals.get("calls", 0))}
 
 
-def _consolidate_phase(store, new_handles, llm, vocab, version, model) -> dict:
-    if not new_handles:
-        return {"calls": 0, "assertions": 0}
-    # New handle labels need vectors before similarity can be computed.
+def _consolidate_phase(store, llm, vocab, version, model) -> dict:
+    # Handle labels minted by extract need vectors before candidate similarity (A12).
     embed_mod.embed_missing(store, llm)
-    existing = handle_rows(store.home)
-    jobs = []
-    for handle in new_handles:
-        candidates = consolidate_mod.find_candidates(store.home, handle["id"], existing)
-        if not candidates:
-            continue
-        handle_members = member_spans(store.home, handle["id"])
-        candidate_members = {
-            candidate["handle"]: member_spans(store.home, candidate["handle"])
-            for candidate in candidates
-        }
-        jobs.append(
-            {
-                "handle": handle,
-                "candidates": candidates,
-                "user": consolidate_mod.build_user_message(
-                    handle, handle_members, candidates, candidate_members
-                ),
-            }
-        )
-    if not jobs:
-        return {"calls": 0, "assertions": 0}
-
+    pending = pending_consolidation(store)
+    if not pending:
+        return {"items": 0, "calls": 0, "assertions": 0}
     system = prompts.consolidate_system(vocab)
     prompt_sha = store.save_prompt(system)
     run_id = ids.new_id("run_")
     store.append(
         "runs",
         [RunRecord(id=run_id, ts=ids.utc_now(), event="run_start", agent=CONSOLIDATE,
-                   model=model, prompt_sha=prompt_sha)],
+                   run=run_id, model=model, prompt_sha=prompt_sha)],
     )
     by = AgentRef(
         kind="agent", agent=CONSOLIDATE, model=model, prompt_sha=prompt_sha, run=run_id
     )
-    outcomes = _parallel(
-        [
-            lambda job=job: llm.chat_json(
-                system, job["user"], consolidate_mod.ConsolidateResult, agent=CONSOLIDATE
-            )
-            for job in jobs
-        ]
-    )
+    existing = handle_rows(store.home)
     totals: dict = {}
     assertions_total = 0
-    for job, (outcome, error) in zip(jobs, outcomes):
+    calls = 0
+
+    for handle in pending:
+        # Recomputed just in time: earlier calls may have added identity edges.
+        candidates = consolidate_mod.find_candidates(store.home, handle["id"], existing)
         errors: list[str] = []
         assertions = []
         usage: dict = {}
-        if error:
-            errors.append(error)
-        else:
-            obj, usage = outcome
-            assertions = consolidate_mod.consolidate_assertions(
-                obj, job["handle"], job["candidates"], by, version, errors
+        if candidates:
+            handle_members = member_spans(store.home, handle["id"])
+            candidate_members = {
+                candidate["handle"]: member_spans(store.home, candidate["handle"])
+                for candidate in candidates
+            }
+            user = consolidate_mod.build_user_message(
+                handle, handle_members, candidates, candidate_members
             )
+            try:
+                # DECISION: consolidation calls run sequentially so each candidate set
+                # sees the identity edges proposed earlier in this run (A12).
+                obj, usage = llm.chat_json(
+                    system, user, consolidate_mod.ConsolidateResult, agent=CONSOLIDATE
+                )
+                calls += int(usage.get("calls", 0))
+                assertions = consolidate_mod.consolidate_assertions(
+                    obj, handle, candidates, by, version, errors
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{type(exc).__name__}: {exc}")
+            _merge_usage(totals, usage)
         ctx = validator.context_from_store(store)
         accepted = _accept(ctx, assertions, errors)
         record = RunRecord(
             id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent=CONSOLIDATE,
-            model=model, prompt_sha=prompt_sha, errors=errors, usage=usage,
+            run=run_id, unit=f"handle:{handle['id']}", model=model,
+            prompt_sha=prompt_sha, errors=errors,
+            usage={**usage, "fingerprint": handle["fingerprint"]},
         )
         _write_item(store, accepted, record)
-        _merge_usage(totals, usage)
         assertions_total += len(accepted)
 
     store.append(
         "runs",
         [RunRecord(id=ids.new_id("run_"), ts=ids.utc_now(), event="run_end", agent=CONSOLIDATE,
-                   model=model, prompt_sha=prompt_sha, usage=totals)],
+                   run=run_id, model=model, prompt_sha=prompt_sha, usage=totals)],
     )
-    return {"calls": int(totals.get("calls", 0)), "assertions": assertions_total}
+    return {"items": len(pending), "calls": calls, "assertions": assertions_total}
 
 
 def run_pipeline(
@@ -376,13 +370,12 @@ def run_pipeline(
 ) -> dict:
     llm = llm or get_llm()
     cfg = config_mod.load()
-    embed_mod.embed_missing(store, llm)  # step 0
+    embed_mod.embed_missing(store, llm)  # step 0; no-op in FTS-only mode (A20)
     vocab = validator.load_vocab(store.home)
     version = str(vocab.get("version", "1"))
     planned = plan(store, only, limit, sample)
 
     summary = {"extract": 0, "link": 0, "consolidate": 0, "calls": 0, "assertions": 0}
-    new_handles: list[dict] = []
     if only in (None, "extract") and planned["extract_items"]:
         result = _extract_phase(
             store, planned["extract_items"], llm, vocab, version, cfg.llm_model
@@ -390,16 +383,13 @@ def run_pipeline(
         summary["extract"] = result["items"]
         summary["calls"] += result["calls"]
         summary["assertions"] += result["assertions"]
-        new_handles = result["new_handles"]
     if only in (None, "link") and planned["link_items"]:
         result = _link_phase(store, planned["link_items"], llm, vocab, version, cfg.llm_model)
         summary["link"] = result["items"]
         summary["calls"] += result["calls"]
         summary["assertions"] += result["assertions"]
     if only in (None, "consolidate"):
-        result = _consolidate_phase(
-            store, new_handles, llm, vocab, version, cfg.llm_model
-        )
+        result = _consolidate_phase(store, llm, vocab, version, cfg.llm_model)
         summary["consolidate"] = result["calls"]
         summary["calls"] += result["calls"]
         summary["assertions"] += result["assertions"]

@@ -89,7 +89,9 @@ def embed_missing(store: Store, llm=None) -> dict:
 
     model = getattr(llm, "embed_model", None) or config_mod.load().embed_model
     if not model:
-        raise RuntimeError("COG_EMBED_MODEL is not set.")
+        # A20: unset embedding model is a supported, FTS-only mode.
+        return {"spans": 0, "handles": 0, "calls": 0,
+                "skipped": "no embedding model configured; semantic search disabled"}
 
     con = connect(home)
     try:

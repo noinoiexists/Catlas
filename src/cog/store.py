@@ -22,6 +22,7 @@ KNOWN_GAPS_TEMPLATE = """# Known gaps in the record
 Write things the system cannot see. This file is shown to every model that queries COG.
 - Chat history before <date> not captured.
 - Note revision history before first `cog import vault` is unknown (only latest content captured).
+- Vault edit history before the first `cog import vault` is unknown; only latest content plus subsequent edits are captured. File copies/restores can appear as edits.
 - Conversations with people, reading without highlights, and thinking never written down are not in the record.
 """
 

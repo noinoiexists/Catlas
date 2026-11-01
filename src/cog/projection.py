@@ -12,6 +12,7 @@ import sqlite3
 from pathlib import Path
 
 from . import config as config_mod
+from . import ids, validator
 from .models import Adjudication, Assertion, RunRecord, Span, Trace
 from .store import Store
 
@@ -24,18 +25,21 @@ CREATE TABLE IF NOT EXISTS spans(id TEXT PRIMARY KEY, trace, document, seq INT, 
   canonical_id TEXT, is_canonical INT, in_current INT, first_seen_at TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS spans_fts USING fts5(span_id UNINDEXED, text, tokenize='porter unicode61');
 CREATE TABLE IF NOT EXISTS assertions(id TEXT PRIMARY KEY, ts, by_kind, agent, model, run, level, type, predicate,
-  subtype, grade, confidence REAL, gloss, label, supersedes, json);
+  subtype, grade, confidence REAL, gloss, label, supersedes, origin_key TEXT, json);
 CREATE TABLE IF NOT EXISTS assertion_refs(assertion, role, ref, quote);
 CREATE TABLE IF NOT EXISTS adjudications(id TEXT PRIMARY KEY, ts, target, verdict, note, replacement);
 CREATE TABLE IF NOT EXISTS edges(src, dst, kind);
-CREATE TABLE IF NOT EXISTS processed(agent, trace, run);
-CREATE TABLE IF NOT EXISTS judged_pairs(a, b);
+CREATE TABLE IF NOT EXISTS processed(agent TEXT, unit TEXT, run TEXT, ts TEXT, PRIMARY KEY(agent, unit));
+CREATE TABLE IF NOT EXISTS judged_pairs(a TEXT, b TEXT, PRIMARY KEY(a, b));
+CREATE TABLE IF NOT EXISTS consolidated(handle TEXT, fingerprint TEXT, run TEXT, ts TEXT,
+  PRIMARY KEY(handle, fingerprint));
 CREATE INDEX IF NOT EXISTS idx_spans_document ON spans(document);
 CREATE INDEX IF NOT EXISTS idx_spans_canonical ON spans(canonical_id);
 CREATE INDEX IF NOT EXISTS idx_refs_ref ON assertion_refs(ref);
 CREATE INDEX IF NOT EXISTS idx_refs_assertion ON assertion_refs(assertion);
 CREATE INDEX IF NOT EXISTS idx_adj_target ON adjudications(target);
 CREATE INDEX IF NOT EXISTS idx_assertions_supersedes ON assertions(supersedes);
+CREATE INDEX IF NOT EXISTS idx_assertions_origin ON assertions(origin_key);
 CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src);
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst);
 
@@ -65,6 +69,37 @@ FROM traces t GROUP BY 1, 2;
 
 _LINK = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 
+# A16: the single definition of "active". Used by search(handle_id), member counts,
+# date ranges, views, A7 exclusion and A12 fingerprints.
+ACTIVE_STATUSES = ("proposed", "endorsed", "refined", "unsure")
+ACTIVE_SQL = "status IN ('proposed','endorsed','refined','unsure')"
+
+# A13: one ordering key everywhere. exact=0 day=1 approx=2 month=3 unknown=4.
+PRECISION_RANK = {"exact": 0, "day": 1, "approx": 2, "month": 3, "unknown": 4}
+
+
+def active_sql(alias: str = "s") -> str:
+    return f"{alias}.status IN ('{ACTIVE_STATUSES[0]}','{ACTIVE_STATUSES[1]}'," \
+           f"'{ACTIVE_STATUSES[2]}','{ACTIVE_STATUSES[3]}')"
+
+
+def precision_case(alias: str) -> str:
+    return (
+        f"CASE {alias}.precision WHEN 'exact' THEN 0 WHEN 'day' THEN 1 WHEN 'approx' THEN 2 "
+        f"WHEN 'month' THEN 3 ELSE 4 END"
+    )
+
+
+def trace_order(alias: str = "t") -> str:
+    return f"COALESCE({alias}.expressed_at, ''), {precision_case(alias)}, {alias}.id"
+
+
+def span_order(t_alias: str = "t", s_alias: str = "s") -> str:
+    return (
+        f"COALESCE({t_alias}.expressed_at, ''), {precision_case(t_alias)}, "
+        f"{t_alias}.id, {s_alias}.seq, {s_alias}.id"
+    )
+
 
 def index_path(home: Path) -> Path:
     return Path(home) / "derived" / "index.sqlite"
@@ -76,6 +111,12 @@ def connect(home: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(processed)")}
+    if "unit" not in columns:
+        conn.close()
+        raise RuntimeError(
+            "derived/index.sqlite uses the pre-A11 schema; run `cog rebuild` to regenerate it"
+        )
     return conn
 
 
@@ -178,8 +219,8 @@ def _insert_span(conn: sqlite3.Connection, s: Span) -> None:
 def _insert_assertion(conn: sqlite3.Connection, a: Assertion) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO assertions(id, ts, by_kind, agent, model, run, level, type, predicate,"
-        " subtype, grade, confidence, gloss, label, supersedes, json)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " subtype, grade, confidence, gloss, label, supersedes, origin_key, json)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             a.id,
             a.ts,
@@ -196,6 +237,7 @@ def _insert_assertion(conn: sqlite3.Connection, a: Assertion) -> None:
             a.gloss,
             a.label,
             a.supersedes,
+            validator.origin_key_v1(a),
             a.model_dump_json(),
         ),
     )
@@ -210,34 +252,105 @@ def _insert_assertion(conn: sqlite3.Connection, a: Assertion) -> None:
     )
 
 
+def canonical_pair(a: str, b: str) -> tuple[str, str]:
+    return (a, b) if a <= b else (b, a)
+
+
+def _active_label(conn: sqlite3.Connection, handle: str) -> dict | None:
+    row = conn.execute(
+        "SELECT label, kind, ts, assertion FROM handle_labels WHERE handle = ?"
+        " ORDER BY ts DESC, assertion ASC LIMIT 1",
+        (handle,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {"label": row[0], "kind": row[1], "ts": row[2], "assertion": row[3]}
+
+
+def handle_fingerprint(conn: sqlite3.Connection, handle: str) -> str | None:
+    """A12: sha256(label_sha(h) + "|" + sorted active member span ids)."""
+    label = _active_label(conn, handle)
+    if label is None or label["label"] is None:
+        return None
+    label_sha = ids.sha(ids.normalize(label["label"]))
+    members = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT rs.ref FROM assertions a"
+            " JOIN assertion_refs rs ON rs.assertion = a.id AND rs.role = 'subject'"
+            " JOIN assertion_refs ro ON ro.assertion = a.id AND ro.role = 'object'"
+            " JOIN assertion_status st ON st.id = a.id"
+            f" WHERE a.type = 'handle_member' AND ro.ref = ? AND {active_sql('st')}"
+            " ORDER BY rs.ref",
+            (handle,),
+        )
+    ]
+    return ids.sha(label_sha + "|" + ",".join(sorted(members)))
+
+
+def pending_handles(conn: sqlite3.Connection) -> list[dict]:
+    """A12: handles with an active label whose current fingerprint is not consolidated."""
+    handles = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT r.ref FROM assertions a"
+            " JOIN assertion_refs r ON r.assertion = a.id AND r.role = 'subject'"
+            " JOIN assertion_status s ON s.id = a.id"
+            f" WHERE a.type = 'handle_label' AND {active_sql('s')} ORDER BY r.ref"
+        )
+    ]
+    pending = []
+    for handle in handles:
+        fingerprint = handle_fingerprint(conn, handle)
+        if fingerprint is None:
+            continue
+        seen = conn.execute(
+            "SELECT 1 FROM consolidated WHERE handle = ? AND fingerprint = ?",
+            (handle, fingerprint),
+        ).fetchone()
+        if seen:
+            continue
+        label = _active_label(conn, handle)
+        pending.append(
+            {"id": handle, "label": label["label"], "kind": label["kind"],
+             "fingerprint": fingerprint}
+        )
+    return pending
+
+
 def _insert_run(conn: sqlite3.Connection, r: RunRecord) -> None:
     if r.event != "item_done":
         return
-    if r.trace:
-        # DECISION: RunRecord has no `run` field, so the processed.run column stays NULL;
-        # assertions carry by.run (the run_start record id).
-        exists = conn.execute(
-            "SELECT 1 FROM processed WHERE agent=? AND trace=? AND run IS NULL",
-            (r.agent, r.trace),
-        ).fetchone()
-        if not exists:
+    if not r.unit:
+        return  # A11: item_done requires a unit
+    conn.execute(
+        "INSERT OR REPLACE INTO processed(agent, unit, run, ts) VALUES (?,?,?,?)",
+        (r.agent, r.unit, r.run, r.ts),
+    )
+    for pair in sorted({canonical_pair(a, b) for a, b in r.judged_pairs}):
+        conn.execute("INSERT OR IGNORE INTO judged_pairs(a, b) VALUES (?,?)", pair)
+    if r.agent == "consolidate-1" and r.unit.startswith("handle:"):
+        handle = r.unit[len("handle:"):]
+        # The item_done carries the fingerprint it consolidated, so a rebuild reproduces
+        # the same consolidated row even if members changed afterwards.
+        fingerprint = r.usage.get("fingerprint") or handle_fingerprint(conn, handle)
+        if fingerprint:
             conn.execute(
-                "INSERT INTO processed(agent, trace, run) VALUES (?,?,NULL)", (r.agent, r.trace)
+                "INSERT OR IGNORE INTO consolidated(handle, fingerprint, run, ts) VALUES (?,?,?,?)",
+                (handle, fingerprint, r.run, r.ts),
             )
-    for a, b in r.judged_pairs:
-        exists = conn.execute(
-            "SELECT 1 FROM judged_pairs WHERE a=? AND b=?", (a, b)
-        ).fetchone()
-        if not exists:
-            conn.execute("INSERT INTO judged_pairs(a, b) VALUES (?,?)", (a, b))
 
 
 # ---------------------------------------------------------------- derived
 
 def _latest_trace(conn: sqlite3.Connection, document: str) -> str | None:
-    ids = [r[0] for r in conn.execute(
-        "SELECT id FROM traces WHERE document=? ORDER BY rowid", (document,)
-    )]
+    ids = [
+        r[0]
+        for r in conn.execute(
+            f"SELECT id FROM traces WHERE document=? ORDER BY {trace_order('traces')}",
+            (document,),
+        )
+    ]
     if not ids:
         return None
     parents = {r[0] for r in conn.execute(
@@ -250,8 +363,7 @@ def _latest_trace(conn: sqlite3.Connection, document: str) -> str | None:
 def _derive_document(conn: sqlite3.Connection, document: str) -> None:
     rows = conn.execute(
         'SELECT s.id, s.text_sha, s.seq, s.text, t.expressed_at, t.id FROM spans s'
-        " JOIN traces t ON t.id = s.trace WHERE s.document = ?"
-        " ORDER BY (t.expressed_at IS NULL), t.expressed_at, s.seq, t.id, s.id",
+        f" JOIN traces t ON t.id = s.trace WHERE s.document = ? ORDER BY {span_order('t', 's')}",
         (document,),
     ).fetchall()
     canonical: dict[str, tuple[str, str | None]] = {}
@@ -425,14 +537,14 @@ def status_report(store: Store) -> dict:
                 "SELECT agent, COUNT(*) FROM processed GROUP BY agent ORDER BY agent"
             )
         }
-        # DECISION: consolidate works per handle (its item_done has no trace), so only the
-        # per-trace agents have a meaningful "unprocessed" count.
+        # A11/A12: per-trace agents count trace units; consolidate counts pending handles.
         agents = sorted(set(processed_by_agent) | {"extract-1", "link-1"})
         unprocessed = {
             agent: conn.execute(
                 "SELECT COUNT(*) FROM (SELECT DISTINCT s.trace FROM spans s"
                 " WHERE s.is_canonical=1 AND s.author='self'"
-                " AND NOT EXISTS (SELECT 1 FROM processed p WHERE p.agent=? AND p.trace=s.trace))",
+                " AND NOT EXISTS (SELECT 1 FROM processed p"
+                "    WHERE p.agent=? AND p.unit='trace:' || s.trace))",
                 (agent,),
             ).fetchone()[0]
             for agent in agents
@@ -456,6 +568,7 @@ def status_report(store: Store) -> dict:
                 " ORDER BY COUNT(*) DESC, predicate ASC LIMIT 20"
             )
         ]
+        pending = len(pending_handles(conn))
         return {
             "traces_by_channel_role": by_channel_role,
             "spans": spans,
@@ -463,12 +576,48 @@ def status_report(store: Store) -> dict:
             "assertions_by_type_status": assertions,
             "processed_by_agent": processed_by_agent,
             "unprocessed": unprocessed,
+            "pending_consolidation": pending,
             "unembedded": unembedded,
             "errors_by_code": dict(sorted(errors.items())),
             "unmapped_top": unmapped,
+            "link_metrics": _link_metrics(store, conn),
         }
     finally:
         conn.close()
+
+
+def _link_metrics(store: Store, conn: sqlite3.Connection) -> dict:
+    """A23: mean candidates per span and pairs judged for the most recent link run."""
+    starts = [
+        record
+        for record in store.iter_runs()
+        if record.event == "run_start" and record.agent == "link-1"
+    ]
+    if not starts:
+        return {"run": None, "pairs_judged": 0, "spans": 0, "mean_candidates_per_span": 0.0,
+                "degraded": False}
+    latest = max(starts, key=lambda record: (record.ts, record.id))
+    run_id = latest.run or latest.id
+    items = [
+        record
+        for record in store.iter_runs()
+        if record.event == "item_done" and record.run == run_id
+    ]
+    pairs = sum(len(record.judged_pairs) for record in items)
+    spans = 0
+    for unit in sorted({record.unit for record in items if record.unit and record.unit.startswith("trace:")}):
+        spans += conn.execute(
+            "SELECT COUNT(*) FROM spans WHERE trace=? AND is_canonical=1 AND author='self'",
+            (unit[len("trace:"):],),
+        ).fetchone()[0]
+    mean = pairs / spans if spans else 0.0
+    return {
+        "run": run_id,
+        "pairs_judged": pairs,
+        "spans": spans,
+        "mean_candidates_per_span": mean,
+        "degraded": spans > 0 and mean < 2,
+    }
 
 
 def _embedded_keys(home: Path) -> set[str]:

@@ -118,6 +118,8 @@ class RunRecord(_Strict):
     agent: str
     model: str | None = None
     prompt_sha: str | None = None
+    run: str | None = None  # A10: id of this run's run_start record
+    unit: str | None = None  # A11: "trace:<id>" | "handle:<id>"
     trace: str | None = None
     judged_pairs: list[tuple[str, str]] = []
     errors: list[str] = []

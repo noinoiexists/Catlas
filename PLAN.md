@@ -722,3 +722,101 @@ A8. `tests/conftest.py`: a session fixture creates a temp `COG_HOME`, runs the s
 
 A9. `cog verify` re-segments only traces whose spans have `segmenter == "seg1"`, so a future segmenter
     version does not retroactively fail verification.
+
+A10. Run linkage. Every RunRecord gains `run: str | None` = id of its run_start record.
+     run_start sets run = its own id. `by.run` and `processed.run` both use that id.
+     "everything from run X" = SELECT unit FROM processed WHERE run='X'.
+
+A11. Units. RunRecord gains `unit: str | None`, format "trace:<id>" | "handle:<id>".
+     item_done requires `unit` set; `trace` is also set when the unit is a trace.
+     Projection `processed(agent TEXT, unit TEXT, run TEXT, ts TEXT, PRIMARY KEY(agent,unit))`
+     replaces processed(agent, trace, run). Fill from item_done records.
+
+A12. Re-consolidation. New projection table:
+     consolidated(handle TEXT, fingerprint TEXT, run TEXT, ts TEXT, PRIMARY KEY(handle,fingerprint))
+     fingerprint(h) = sha256(label_sha(h) + "|" + ",".join(sorted(active member span ids)))
+     A handle is pending for consolidate iff it has >=1 active handle_label assertion AND its
+     current fingerprint is absent from `consolidated`. `cog process --only consolidate` processes
+     exactly the pending set; an empty set prints "no pending handles" and exits 0, never a no-op.
+     Candidates(h) = handles b != h with label-embedding cosine >= 0.75, minus any b for which any
+     handle_identity assertion exists between h and b (ANY status, rejected included), top 5.
+     Rejected identity edges are never re-proposed.
+
+A13. Ordering. One ordering key everywhere: (COALESCE(expressed_at,''), precision_rank, trace_id, seq)
+     with precision_rank exact=0, day=1, approx=2, month=3, unknown=4. Every ordered query ends with
+     a unique tiebreak (A5). Never assume distinct timestamps within a document.
+
+A14. Link candidates. search() gains `at_or_before: str|None` (inclusive upper bound on
+     first_seen_at) and `exclude_spans: list[str]`. `before` is retained as strict for other callers.
+     Link calls: search(query=span.text, mode="hybrid", author="self", at_or_before=span.first_seen_at,
+     exclude_documents=[its document], exclude_spans=<all new spans in this batch>, diversify=True,
+     limit=8). Pairs are canonicalized (min_id, max_id) before dedupe and before insert into
+     judged_pairs. judged_pairs: PRIMARY KEY(a,b), INSERT OR IGNORE, a<b.
+
+A15. Vault timestamps. Frontmatter date -> precision "day". mtime-derived -> precision "approx"
+     (mtime records a file touch, not a thought). Always store the raw mtime in meta.mtime.
+     If a new revision's text is byte-identical to any earlier trace in the same document lineage,
+     set meta.repeat_of=<trace id>; still append (the event happened), and emit no new canonical
+     spans (text_sha dedupe already handles this). Renames still start a new document.
+     Add to the known_gaps.md template: "Vault edit history before the first `cog import vault` is
+     unknown; only latest content plus subsequent edits are captured. File copies/restores can
+     appear as edits."
+
+A16. Active. active(status) := status IN ('proposed','endorsed','refined','unsure').
+     Used for: search(handle_id=...), handle member counts and date ranges, cog views, A7 exclusion,
+     and A12 fingerprints. Document this single definition once in projection.py.
+
+A17. propose. Sentinels are `hd_new` or `hd_new:<slug>`, repeatable within one call; each distinct
+     sentinel mints one handle. A handle_label subject may be a sentinel. Return value becomes
+     {"ok": true, "id": <assertion id>, "minted_handles": {"<sentinel>": "hd_..."}} or
+     {"ok": false, "violations": [...]}. Minting a handle and attaching a member to it are two calls;
+     the second uses the returned id.
+
+A18. Determinism guarantee (replaces implicit byte-replay expectations).
+     Same items + same model outputs => same canonical CONTENT. Order across items may vary with
+     COG_LLM_CONCURRENCY > 1. Within one item, sort proposals by sort_key = origin_key_v1 before
+     appending. No read path may depend on assertion insertion order. `cog verify` and `cog rebuild`
+     must not compare files byte-for-byte; test 6 compares ordered dumps of projection tables, which
+     are fully specified by (ts, id) ordering. Add test: two rebuilds after a shuffled-line rewrite of
+     the same assertion files yield identical table dumps.
+
+A19. origin_key_v1, exact:
+     origin_key_v1 = "v1\n" + type + "\n" + predicate + "\n" + (subtype or "") + "\n"
+                     + ",".join(sorted(set(subject))) + "\n" + ",".join(sorted(set(object)))
+     sha256 of the UTF-8 bytes, hexdigest. Computed by one function in validator.py.
+     Stored ONLY as projection column assertions.origin_key (indexed), filled on ingest and rebuild.
+     V10 compares against assertions whose origin_key matches and whose status != 'rejected'.
+     A future change to the algorithm becomes origin_key_v2 with a new column; because the key is
+     derived, rebuilding recomputes v2 for all historical assertions and no dedupe history is lost.
+
+A20. Unset embedding model is a supported mode.
+     - COG_EMBED_MODEL unset: `cog embed` prints "no embedding model configured; semantic search
+       disabled" and exits 0. `cog process` step 0 calls it and continues. search() returns
+       {mode_used: "fts", embeddings_used: false}. No warning spam beyond one line per invocation.
+     - `response_format` fallback: log once per process to stderr and record
+       usage.response_format=false on that run's run_end record.
+     - `cog status` prints a CONFIG block: resolved base URL host:port only (never the key), model,
+       embed model or "none", COG_HOME, COG_VAULT or "unset", vocab version, segmenter version.
+
+A21. Concurrency default stays COG_LLM_CONCURRENCY=4.
+
+A22. Dependency pin: `mcp>=1.2,<2` (FastMCP API as specified). If you ever want 2.x, it is a one-line
+     import change to MCPServer and a version bump — do not do it now.
+
+A23. cog status additions (extends A3): for the most recent link run, print mean candidates per span
+     and total pairs judged. If mean candidates per span < 2, print a loud warning: retrieval is
+     degraded (likely no embedding model, or A14's time bound is too strict). This is the cheap
+     detector for silent recall collapse on the first bulk import.
+
+A24. New tests:
+     T14 identical expressed_at on two traces => deterministic order across two runs (A13).
+     T15 two spans with identical first_seen_at in different documents are linkable (A14).
+     T16 judged_pairs dedupes (a,b) and (b,a); same pair never presented twice (A14).
+     T17 consolidate: pending set non-empty after new members; empty after consolidation; a rejected
+         handle_identity prevents that pair from ever being proposed again (A12).
+     T18 origin_key_v1 is stable for reordered subject/object input and differs when predicate,
+         subtype, or any id changes (A19).
+     T19 COG_EMBED_MODEL unset: cog embed exits 0, search returns embeddings_used=false, no traceback
+         (A20).
+     T20 timeline at granularity "day" over day-precision data returns precision "day" per bucket and
+         sets a low_precision flag (A13, A11 of §11).

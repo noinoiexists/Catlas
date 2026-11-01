@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlparse
 
 import typer
 
 from . import config as config_mod
 from . import embed as embed_mod
+from . import validator
 from . import exporting, mcp_server, projection, views as views_mod
 from . import review as review_mod
 from . import verify as verify_mod
@@ -102,6 +104,10 @@ def rebuild() -> None:
 @app.command("embed")
 def embed_cmd() -> None:
     """Embed every canonical span and handle label that is missing."""
+    if config_mod.load().embed_model is None:
+        # A20: FTS-only is a supported mode.
+        typer.echo("no embedding model configured; semantic search disabled")
+        return
     store = _store()
     typer.echo(f"embed: {embed_mod.embed_missing(store)}")
     store.commit("cog embed")
@@ -110,7 +116,19 @@ def embed_cmd() -> None:
 @app.command("status")
 def status() -> None:
     """Counts: traces, spans, handles, assertions, processing and embedding coverage."""
-    report = projection.status_report(_store())
+    cfg = config_mod.load()
+    store = _store()
+    report = projection.status_report(store)
+    vocab = validator.load_vocab(store.home)
+    base = urlparse(cfg.llm_base_url).netloc if cfg.llm_base_url else "unset"
+    typer.echo("CONFIG")
+    typer.echo(f"  llm base url: {base}")  # host:port only, never the key
+    typer.echo(f"  model: {cfg.llm_model or 'none'}")
+    typer.echo(f"  embed model: {cfg.embed_model or 'none'}")
+    typer.echo(f"  COG_HOME: {cfg.home}")
+    typer.echo(f"  COG_VAULT: {cfg.vault or 'unset'}")
+    typer.echo(f"  vocab version: {vocab.get('version', 'unknown')}")
+    typer.echo("  segmenter: seg1")
     for row in report["traces_by_channel_role"]:
         typer.echo(f"traces {row['channel']} {row['role']}: {row['traces']}")
     typer.echo(f"spans: {report['spans']}")
@@ -122,11 +140,24 @@ def status() -> None:
             f"processed {agent}: {report['processed_by_agent'].get(agent, 0)}"
             f" unprocessed: {report['unprocessed'][agent]}"
         )
+    typer.echo(f"pending consolidation handles: {report['pending_consolidation']}")
     typer.echo(f"unembedded canonical spans: {report['unembedded']}")
     for code, n in report["errors_by_code"].items():
         typer.echo(f"item_done errors {code}: {n}")
     for row in report["unmapped_top"]:
         typer.echo(f"unmapped {row['label']}: {row['n']}")
+    metrics = report["link_metrics"]
+    if metrics["run"]:
+        typer.echo(
+            f"link run {metrics['run']}: mean candidates per span "
+            f"{metrics['mean_candidates_per_span']:.2f}, pairs judged {metrics['pairs_judged']}"
+        )
+        if metrics["degraded"]:
+            typer.echo(
+                "WARNING: retrieval is degraded (mean candidates per span < 2; likely no "
+                "embedding model, or the A14 time bound is too strict)",
+                err=True,
+            )
 
 
 @app.command("process")
@@ -142,6 +173,9 @@ def process(
         raise typer.Exit(1)
     store = _store()
     planned = pipeline.plan(store, only, limit, sample)
+    if only == "consolidate" and not planned["pending_handles"]:
+        typer.echo("no pending handles")
+        return
     typer.echo(
         f"planned LLM calls: extract {planned['extract_calls']}, "
         f"link {planned['link_calls']}, consolidate <= {planned['consolidate_calls']} "

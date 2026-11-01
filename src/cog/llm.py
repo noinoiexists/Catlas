@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 
 import openai
 from pydantic import BaseModel, ValidationError
@@ -56,6 +57,10 @@ class LLM:
                 if not _rejects_json_mode(exc):
                     raise
                 self._json_mode = False
+                print(
+                    "LLM server rejected response_format; continuing without it for this process.",
+                    file=sys.stderr,
+                )
         return self.client.chat.completions.create(**kwargs)
 
     def chat_json(
@@ -79,6 +84,7 @@ class LLM:
                 "completion_tokens": getattr(response.usage, "completion_tokens", 0),
                 "total_tokens": getattr(response.usage, "total_tokens", 0),
                 "calls": 1,
+                "response_format": self._json_mode,  # A20: false once the fallback is used
             }
             try:
                 return _parse_json(raw, schema), usage

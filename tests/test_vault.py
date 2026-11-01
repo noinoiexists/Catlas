@@ -61,7 +61,8 @@ def test_edit_adds_one_revision_with_correct_parent(fresh_home, tmp_path):
     assert len(revisions) == 2
     latest = revisions[-1]
     assert latest.parent == original.id
-    assert latest.expressed_at_precision == "exact"
+    assert latest.expressed_at_precision == "approx"  # A15: mtime is a touch, not a thought
+    assert "mtime" in latest.meta
     assert "A new paragraph." in latest.text
 
 
@@ -105,6 +106,24 @@ def test_projection_after_edit_deletes_a_paragraph(fresh_home, tmp_path):
     assert len(canonical) == 1
     assert all(q[3] == 1 for q in quotes)
     assert canonical[0] == quotes[0]  # the earliest revision's copy is canonical
+
+
+def test_reverting_text_marks_repeat_of(fresh_home, tmp_path):
+    vault = _vault(tmp_path)
+    import_vault(Store(fresh_home), vault)
+    original = {t.document: t for t in Store(fresh_home).iter_traces()}["vault:a.md"]
+    path = vault / "a.md"
+    original_text = path.read_text()
+
+    path.write_text(original_text + "\nA change.\n")
+    import_vault(Store(fresh_home), vault)
+    path.write_text(original_text)
+    import_vault(Store(fresh_home), vault)
+
+    revisions = [t for t in Store(fresh_home).iter_traces() if t.document == "vault:a.md"]
+    assert len(revisions) == 3
+    assert revisions[-1].meta.get("repeat_of") == original.id
+    assert revisions[-1].meta.get("mtime") is not None
 
 
 def test_self_report_and_note_spans(fresh_home, tmp_path):

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .. import ids
 from ..models import AgentRef, Assertion, Evidence
+from ..projection import canonical_pair
 from ..search import search
 
 
@@ -32,23 +33,31 @@ class LinkResult(_DTO):
 
 
 def candidate_pairs(store, group: list[dict], judged: set[tuple[str, str]], cap: int = 10) -> list[tuple[str, str]]:
+    """A14: inclusive time bound, new spans excluded, pairs deduped canonically."""
+    new_ids = {span["id"] for span in group}
     pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for span in group:
         result = search(
             query=span["text"],
             mode="hybrid",
             author="self",
-            before=span["first_seen_at"],
+            at_or_before=span["first_seen_at"],
             exclude_documents=[span["document"]],
+            exclude_spans=sorted(new_ids),
             diversify=True,
             limit=8,
         )
         taken = 0
         for item in result["results"]:
             pair = (span["id"], item["span_id"])
-            if pair in judged or (pair[1], pair[0]) in judged or pair in pairs:
+            if pair[0] == pair[1]:
+                continue
+            canonical = canonical_pair(*pair)
+            if canonical in judged or canonical in seen:
                 continue
             pairs.append(pair)
+            seen.add(canonical)
             taken += 1
             if taken == 4 or len(pairs) == cap:
                 break
@@ -102,11 +111,11 @@ def link_assertions(
     vocab_version: str,
     errors: list[str],
 ) -> list[Assertion]:
-    allowed = set(presented)
+    allowed = {canonical_pair(a, b) for a, b in presented}
     assertions: list[Assertion] = []
     for relation in result.relations:
         pair = (relation.new_span_id, relation.earlier_span_id)
-        if pair not in allowed:
+        if canonical_pair(*pair) not in allowed:
             errors.append(
                 f"dropped relation for unjudged pair {relation.new_span_id}/{relation.earlier_span_id}"
             )

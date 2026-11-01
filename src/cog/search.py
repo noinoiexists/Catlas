@@ -51,6 +51,7 @@ def _tokens(query: str) -> list[str]:
 def _filters(
     author, kinds, channels, time_from, time_to, handle_id,
     include_noncurrent, include_side_branches, before, exclude_documents,
+    at_or_before, exclude_spans,
 ) -> tuple[list[str], list]:
     clauses = ["s.is_canonical = 1"]
     params: list = []
@@ -76,26 +77,32 @@ def _filters(
     if before:
         clauses.append("s.first_seen_at < ?")
         params.append(before)
+    if at_or_before:
+        clauses.append("s.first_seen_at <= ?")
+        params.append(at_or_before)
     if exclude_documents:
         clauses.append(f"s.document NOT IN ({','.join('?' for _ in exclude_documents)})")
         params.extend(exclude_documents)
+    if exclude_spans:
+        clauses.append(f"s.id NOT IN ({','.join('?' for _ in exclude_spans)})")
+        params.extend(exclude_spans)
     if handle_id:
         clauses.append(
             "EXISTS (SELECT 1 FROM assertion_refs rs JOIN assertions a ON a.id = rs.assertion"
             " JOIN assertion_refs ro ON ro.assertion = a.id AND ro.role = 'object'"
             " JOIN assertion_status st ON st.id = a.id"
             " WHERE rs.role = 'subject' AND rs.ref = s.id AND a.type = 'handle_member'"
-            " AND ro.ref = ? AND st.status NOT IN ('rejected','superseded'))"
+            f" AND ro.ref = ? AND {projection.active_sql('st')})"
         )
         params.append(handle_id)
-        # A7: a handle whose label assertions are all rejected is excluded from search.
+        # A7 + A16: a handle with label assertions but no active label is excluded.
         clauses.append(
             "NOT (EXISTS (SELECT 1 FROM assertion_refs rl JOIN assertions al ON al.id = rl.assertion"
             " WHERE al.type = 'handle_label' AND rl.role = 'subject' AND rl.ref = ?)"
             " AND NOT EXISTS (SELECT 1 FROM assertion_refs rl JOIN assertions al ON al.id = rl.assertion"
             " JOIN assertion_status sl ON sl.id = al.id WHERE al.type = 'handle_label'"
             " AND rl.role = 'subject' AND rl.ref = ?"
-            " AND sl.status NOT IN ('rejected','superseded')))"
+            f" AND {projection.active_sql('sl')}))"
         )
         params.extend([handle_id, handle_id])
     return clauses, params
@@ -156,6 +163,8 @@ def search(
     limit=20,
     diversify=True,
     seed=0,
+    at_or_before=None,
+    exclude_spans=None,
 ) -> dict:
     home = config_mod.load().home
     conn = projection.connect(home)
@@ -164,6 +173,7 @@ def search(
         clauses, params = _filters(
             author, kinds, channels, time_from, time_to, handle_id,
             include_noncurrent, include_side_branches, before, list(exclude_documents),
+            at_or_before, list(exclude_spans or []),
         )
         where = " WHERE " + " AND ".join(clauses)
         all_rows = conn.execute(
@@ -288,7 +298,9 @@ def search(
                     "include_noncurrent": include_noncurrent,
                     "include_side_branches": include_side_branches,
                     "before": before,
+                    "at_or_before": at_or_before,
                     "exclude_documents": list(exclude_documents),
+                    "exclude_spans": list(exclude_spans or []),
                     "limit": limit,
                     "diversify": diversify,
                     "seed": seed,
@@ -311,7 +323,7 @@ def _handles_for(conn: sqlite3.Connection, span_id: str) -> list[str]:
         " JOIN assertion_refs ro ON ro.assertion = a.id AND ro.role = 'object' AND ro.ref = hl.handle"
         " JOIN assertion_refs rs ON rs.assertion = a.id AND rs.role = 'subject' AND rs.ref = ?"
         " JOIN assertion_status st ON st.id = a.id"
-        " WHERE st.status NOT IN ('rejected','superseded') AND hl.label IS NOT NULL"
+        f" WHERE {projection.active_sql('st')} AND hl.label IS NOT NULL"
         " ORDER BY hl.label",
         (span_id,),
     ).fetchall()

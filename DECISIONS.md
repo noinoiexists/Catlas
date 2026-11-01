@@ -23,7 +23,7 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 19. `cog status` counts `unembedded` canonical spans against `derived/embeddings.sqlite`; if that cache does not exist, every canonical span counts as unembedded.
 20. `LLM.chat_json` takes an optional `agent` routing label; the real client ignores it and it exists so FakeLLM can pick the right canned queue.
 21. JSON responses are cleaned by stripping one leading/trailing ``` fence, then taking the first `{` to the last `}`.
-22. A server counts as rejecting `response_format` only on HTTP 400/404/422 whose message mentions `response_format` or `json_object`; it is then remembered for the client's lifetime.
+22. A server counts as rejecting `response_format` only on HTTP 400/404/422 whose message mentions `response_format` or `json_object`; it is remembered for the client's lifetime, logged once to stderr, and recorded as `usage.response_format=false` (A20).
 23. `emb.text_sha` stores the span's `text_sha` for spans and `sha(normalize(label))` for handles; a changed hash triggers re-embedding.
 24. FakeLLM embeddings: sha256(text) seeds `numpy.random.default_rng`, giving 64 normal draws normalized to unit length.
 25. Search query tokenisation uses a small built-in English stopword set, drops tokens shorter than 3 chars, dedupes and caps at 16 tokens.
@@ -39,10 +39,10 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 35. Lint messages are stored as `L1: identity phrasing in <field>`.
 36. `Store.append_many` exists so one item's assertions and its `item_done` are appended under a single lock.
 37. Pipeline phases are batched per agent (all extracts, then all links, then consolidations) rather than interleaved per trace; link reads only spans and judged pairs, so the result is the same.
-38. `RunRecord` has no `run` field: `processed.run` is NULL and `by.run` on assertions points at the `run_start` record id; every run record gets its own id.
-39. Consolidate `item_done` records have `trace=None` (one per handle call) and never mark a trace processed; `cog status` reports unprocessed only for extract-1 and link-1.
+38. Every RunRecord carries `run` (its `run_start` id) and every `item_done` carries `unit`; `processed` is keyed by `(agent, unit)` and `by.run` uses the same run id (A10/A11).
+39. Consolidate `item_done` records use `unit=handle:<id>` and `trace=None`; status reports pending-consolidation handles for consolidate and unprocessed trace units for extract/link (A12).
 40. `--sample` uses `random.Random(0)`, so calibration sampling is reproducible.
-41. The planned call count is an upper bound: extract items + one call per ≤3-span link group + at most one consolidation per extract item.
+41. The planned call count is an upper bound: extract items + one call per ≤3-span link group + the current pending-consolidation handle count (A12).
 42. Pipeline assertions are `level="record"`; unit evidence is code-filled with the span's first 120 chars, and authorship falls back to that same quote when `external_quote` is missing.
 43. Consolidate drops a `narrower_than` judgment that has no direction instead of guessing one.
 44. A link item with no candidate pairs still gets an `item_done` (zero calls) and is marked processed.
@@ -51,23 +51,34 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 47. `cog review --type handle` means handle_label + handle_member; `relation` excludes `in_tension_with`, and `tension` is exactly `in_tension_with`.
 48. Refine input is `predicate` or `predicate:subtype`; a replacement that fails validation is not written, but the `refine` adjudication is still recorded (without a replacement).
 49. `run_review` takes injectable `ask`/`say` callables (defaulting to `input`/`print`) so the manual fixture check can be scripted.
-50. The installed `mcp` is 2.x, which renamed FastMCP to MCPServer; the server uses `mcp.server.mcpserver.MCPServer` (same stdio semantics as FastMCP).
+50. `mcp` is pinned `>=1.2,<2` (A22) and the server uses `mcp.server.fastmcp.FastMCP` over stdio.
 51. Tool bodies are plain functions (`search`, `context`, …); MCP wrappers are named `*_tool` and registered under the spec's tool names.
 52. `propose` accepts a top-level `model` key and moves it into `by.model`; it is not an `Assertion` field.
 53. Handle status is the latest non-rejected label's status; all labels rejected → `rejected`, no labels → `unlabeled` (A7).
 54. `context` includes a scope block; its endorsed handle group is built only from endorsed `same_as` edges.
-55. `document` orders chat messages by `expressed_at` (undated last, id tiebreak) and notes by walking parent links from each head.
+55. `document` orders traces by the A13 key (undated first) and notes by walking parent links from each head.
 56. `timeline`'s denominator is canonical self spans with `in_current=1` and `on_main_path=1`; with no query or handle, matching equals total.
-57. `coverage` reports unprocessed traces only for extract-1 and link-1 (consolidate has no per-trace work).
+57. `coverage` reports unprocessed trace units for extract-1 and link-1 plus the pending-consolidation handle count (A11/A12).
 58. `assertions` returns the stored assertion JSON plus its computed status, ordered `ts DESC, id ASC`.
 59. `cog views` skips entirely when `COG_VAULT` is unset; otherwise it deletes and recreates `_generated/`.
 60. Handle-page filenames are `slug(label)-<last 6 chars of handle id>.md`, with the slug lowercased, dash-separated and capped at 40 chars.
 61. Vault note members link as `[[relpath-without-.md]]`; non-vault traces show their document id.
 62. Views use the same handle-status rule as the MCP tool (A7): latest non-rejected label, or `rejected` if all are rejected.
 63. Export filenames are the document id with unsafe characters replaced; a name collision gets an 8-char hash of the document id appended.
-64. Chat exports order traces chronologically (undated last) and use the trace role for the turn header; note exports write the head revision's text.
+64. Chat exports order traces by the A13 key (undated first) and use the trace role for the turn header; note exports write the head revision's text.
 65. `verify` skips seg1 re-segmentation for traces with no stored spans (A9 gives no segmenter evidence for them).
 66. `verify` fails if `git diff HEAD` cannot run in `$COG_HOME` (missing repo or missing HEAD).
 67. `cite-check` exits non-zero when a citation span is missing or a quoted citation does not match.
 68. `cog sync` runs vault import (when set), embed, the same confirmed process plan, then views (when `COG_VAULT` is set).
 69. Export strips a trailing `.md` from the sanitized document id so `vault:a.md` becomes `vault-a.md`, not `vault-a.md.md`.
+70. `projection.connect` refuses a pre-A11 index with a clear "run `cog rebuild`" error instead of migrating in place.
+71. Canonical `(min_id, max_id)` pairs are stored both in `judged_pairs` and in each link `item_done.judged_pairs` (A14).
+72. Consolidate LLM calls run sequentially so each candidate set sees identity edges proposed earlier in the run; extract and link still use `COG_LLM_CONCURRENCY` (default 4, A21). Tests pin it to 1 only because FakeLLM queues are order-sensitive.
+73. A consolidate `item_done` is written even when a handle has no candidates or its call fails, which records the fingerprint as consolidated (failed calls are therefore not retried automatically).
+74. The consolidation fingerprint is stored in the `item_done.usage.fingerprint` field so `cog rebuild` reproduces the exact `consolidated` row even if members changed later.
+75. `COALESCE(expressed_at,'')` puts undated traces first under A13, superseding §13.1's "undated last".
+76. `timeline` bucket precision is the coarsest precision among contributing traces, and `low_precision` is true for anything other than `exact`.
+77. The status CONFIG block prints `urlparse(base_url).netloc` (host:port) or "unset"; the API key is never printed.
+78. `propose` mints every distinct `hd_new` / `hd_new:<slug>` sentinel in a `handle_label` subject and always returns `minted_handles`.
+79. `meta.repeat_of` points at the most recent earlier trace whose text is byte-identical (A15).
+80. `cog process --only consolidate` prints "no pending handles" and exits 0 before writing any run records when the pending set is empty (A12).
