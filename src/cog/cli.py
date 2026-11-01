@@ -9,9 +9,9 @@ import typer
 
 from . import config as config_mod
 from . import embed as embed_mod
-from . import mcp_server
-from . import projection
+from . import exporting, mcp_server, projection, views as views_mod
 from . import review as review_mod
+from . import verify as verify_mod
 from .pipeline import run as pipeline
 from .importers import chatgpt as chatgpt_importer
 from .importers import claude as claude_importer
@@ -151,6 +151,70 @@ def process(
         typer.confirm("Proceed?", abort=True)
     typer.echo(f"process: {pipeline.run_pipeline(store, only, limit, sample)}")
     store.commit("cog process")
+
+
+@app.command("views")
+def views() -> None:
+    """Regenerate $COG_VAULT/_generated/ (skipped if COG_VAULT is unset)."""
+    cfg = config_mod.load()
+    if cfg.vault is None:
+        typer.echo("COG_VAULT is not set; skipped.")
+        return
+    store = _store()
+    typer.echo(f"views: {views_mod.generate_views(store, cfg.vault)}")
+    store.commit("cog views")
+
+
+@app.command("export-md")
+def export_md(out_dir: Annotated[Path, typer.Argument()]) -> None:
+    """Export one Markdown file per document."""
+    typer.echo(f"export: {exporting.export_md(_store(), out_dir)}")
+
+
+@app.command("verify")
+def verify() -> None:
+    """Check canonical integrity and report failures."""
+    report = verify_mod.verify(_store())
+    for error in report["errors"]:
+        typer.echo(error, err=True)
+    typer.echo(f"verify: {'ok' if report['ok'] else 'FAILED'} {report['counts']}")
+    if not report["ok"]:
+        raise typer.Exit(1)
+
+
+@app.command("cite-check")
+def cite_check(path: Annotated[Path, typer.Argument(exists=True)]) -> None:
+    """Check [sp_...] citations and quoted citations in a Markdown answer."""
+    report = verify_mod.cite_check(path.read_text(encoding="utf-8"), _store())
+    typer.echo(
+        f"cite-check: {'ok' if report['ok'] else 'FAILED'} "
+        f"verified_quotes={report['verified_quotes']} "
+        f"missing={report['missing_spans']} bad_quotes={report['bad_quotes']}"
+    )
+    if not report["ok"]:
+        raise typer.Exit(1)
+
+
+@app.command("sync")
+def sync(yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
+    """import vault (if set), embed, process, views."""
+    cfg = config_mod.load()
+    store = _store()
+    if cfg.vault is not None:
+        typer.echo(f"vault: {vault_importer.import_vault(store, cfg.vault)}")
+    typer.echo(f"embed: {embed_mod.embed_missing(store)}")
+    planned = pipeline.plan(store)
+    typer.echo(
+        f"planned LLM calls: extract {planned['extract_calls']}, "
+        f"link {planned['link_calls']}, consolidate <= {planned['consolidate_calls']} "
+        f"(total <= {planned['total_calls']})"
+    )
+    if not yes:
+        typer.confirm("Proceed?", abort=True)
+    typer.echo(f"process: {pipeline.run_pipeline(store)}")
+    if cfg.vault is not None:
+        typer.echo(f"views: {views_mod.generate_views(store, cfg.vault)}")
+    store.commit("cog sync")
 
 
 @app.command("mcp")

@@ -60,3 +60,13 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 56. `timeline`'s denominator is canonical self spans with `in_current=1` and `on_main_path=1`; with no query or handle, matching equals total.
 57. `coverage` reports unprocessed traces only for extract-1 and link-1 (consolidate has no per-trace work).
 58. `assertions` returns the stored assertion JSON plus its computed status, ordered `ts DESC, id ASC`.
+59. `cog views` skips entirely when `COG_VAULT` is unset; otherwise it deletes and recreates `_generated/`.
+60. Handle-page filenames are `slug(label)-<last 6 chars of handle id>.md`, with the slug lowercased, dash-separated and capped at 40 chars.
+61. Vault note members link as `[[relpath-without-.md]]`; non-vault traces show their document id.
+62. Views use the same handle-status rule as the MCP tool (A7): latest non-rejected label, or `rejected` if all are rejected.
+63. Export filenames are the document id with unsafe characters replaced; a name collision gets an 8-char hash of the document id appended.
+64. Chat exports order traces chronologically (undated last) and use the trace role for the turn header; note exports write the head revision's text.
+65. `verify` skips seg1 re-segmentation for traces with no stored spans (A9 gives no segmenter evidence for them).
+66. `verify` fails if `git diff HEAD` cannot run in `$COG_HOME` (missing repo or missing HEAD).
+67. `cite-check` exits non-zero when a citation span is missing or a quoted citation does not match.
+68. `cog sync` runs vault import (when set), embed, the same confirmed process plan, then views (when `COG_VAULT` is set).
