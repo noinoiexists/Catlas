@@ -10,6 +10,7 @@ import typer
 from . import config as config_mod
 from . import embed as embed_mod
 from . import projection
+from .pipeline import run as pipeline
 from .importers import chatgpt as chatgpt_importer
 from .importers import claude as claude_importer
 from .importers import text as text_importer
@@ -124,6 +125,30 @@ def status() -> None:
         typer.echo(f"item_done errors {code}: {n}")
     for row in report["unmapped_top"]:
         typer.echo(f"unmapped {row['label']}: {row['n']}")
+
+
+@app.command("process")
+def process(
+    limit: Annotated[int | None, typer.Option("--limit")] = None,
+    only: Annotated[str | None, typer.Option("--only")] = None,
+    yes: Annotated[bool, typer.Option("--yes")] = False,
+    sample: Annotated[int | None, typer.Option("--sample")] = None,
+) -> None:
+    """Run extract, link and consolidate over pending traces."""
+    if only not in (None, "extract", "link", "consolidate"):
+        typer.echo("--only must be extract, link or consolidate.", err=True)
+        raise typer.Exit(1)
+    store = _store()
+    planned = pipeline.plan(store, only, limit, sample)
+    typer.echo(
+        f"planned LLM calls: extract {planned['extract_calls']}, "
+        f"link {planned['link_calls']}, consolidate <= {planned['consolidate_calls']} "
+        f"(total <= {planned['total_calls']})"
+    )
+    if not yes:
+        typer.confirm("Proceed?", abort=True)
+    typer.echo(f"process: {pipeline.run_pipeline(store, only, limit, sample)}")
+    store.commit("cog process")
 
 
 @app.command("add")

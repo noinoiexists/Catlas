@@ -32,3 +32,18 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 28. Undated spans share the bucket `undated` for the per-quarter diversity cap.
 29. `channels_in_range` is computed over the base-filtered row set (all filters applied).
 30. `random` mode samples `limit` spans with `random.Random(seed)` and then applies diversification.
+31. `validate(a, ctx)` takes a `ValidatorContext` dataclass (spans, assertions, statuses, handle_ids, vocab); `context_from_store` builds one from the canonical files.
+32. `origin_key` uses Python's `str(sorted(subject))` / `str(sorted(object))` in the A2 formula.
+33. V10 treats an assertion with no computed status as `proposed`; only `rejected` lets an identical agent assertion through.
+34. V9's label length rule applies only to `handle_label`; other types may carry a label unchecked.
+35. Lint messages are stored as `L1: identity phrasing in <field>`.
+36. `Store.append_many` exists so one item's assertions and its `item_done` are appended under a single lock.
+37. Pipeline phases are batched per agent (all extracts, then all links, then consolidations) rather than interleaved per trace; link reads only spans and judged pairs, so the result is the same.
+38. `RunRecord` has no `run` field: `processed.run` is NULL and `by.run` on assertions points at the `run_start` record id; every run record gets its own id.
+39. Consolidate `item_done` records have `trace=None` (one per handle call) and never mark a trace processed; `cog status` reports unprocessed only for extract-1 and link-1.
+40. `--sample` uses `random.Random(0)`, so calibration sampling is reproducible.
+41. The planned call count is an upper bound: extract items + one call per ≤3-span link group + at most one consolidation per extract item.
+42. Pipeline assertions are `level="record"`; unit evidence is code-filled with the span's first 120 chars, and authorship falls back to that same quote when `external_quote` is missing.
+43. Consolidate drops a `narrower_than` judgment that has no direction instead of guessing one.
+44. A link item with no candidate pairs still gets an `item_done` (zero calls) and is marked processed.
+45. Pipeline response DTOs ignore unknown JSON fields rather than failing the whole response.

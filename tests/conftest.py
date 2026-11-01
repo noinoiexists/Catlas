@@ -64,6 +64,8 @@ def fake_llm():
     install_fake(fake)
     os.environ.setdefault("COG_LLM_MODEL", "fake-model")
     os.environ.setdefault("COG_EMBED_MODEL", "fake-embed")
+    # FakeLLM queues are per agent; a single worker keeps consumption order deterministic.
+    os.environ.setdefault("COG_LLM_CONCURRENCY", "1")
     return fake
 
 

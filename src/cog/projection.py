@@ -214,13 +214,15 @@ def _insert_run(conn: sqlite3.Connection, r: RunRecord) -> None:
     if r.event != "item_done":
         return
     if r.trace:
+        # DECISION: RunRecord has no `run` field, so the processed.run column stays NULL;
+        # assertions carry by.run (the run_start record id).
         exists = conn.execute(
-            "SELECT 1 FROM processed WHERE agent=? AND trace=? AND COALESCE(run,'')=COALESCE(?,'')",
-            (r.agent, r.trace, r.run),
+            "SELECT 1 FROM processed WHERE agent=? AND trace=? AND run IS NULL",
+            (r.agent, r.trace),
         ).fetchone()
         if not exists:
             conn.execute(
-                "INSERT INTO processed(agent, trace, run) VALUES (?,?,?)", (r.agent, r.trace, r.run)
+                "INSERT INTO processed(agent, trace, run) VALUES (?,?,NULL)", (r.agent, r.trace)
             )
     for a, b in r.judged_pairs:
         exists = conn.execute(
@@ -423,7 +425,9 @@ def status_report(store: Store) -> dict:
                 "SELECT agent, COUNT(*) FROM processed GROUP BY agent ORDER BY agent"
             )
         }
-        agents = sorted(set(processed_by_agent) | {"extract-1", "link-1", "consolidate-1"})
+        # DECISION: consolidate works per handle (its item_done has no trace), so only the
+        # per-trace agents have a meaningful "unprocessed" count.
+        agents = sorted(set(processed_by_agent) | {"extract-1", "link-1"})
         unprocessed = {
             agent: conn.execute(
                 "SELECT COUNT(*) FROM (SELECT DISTINCT s.trace FROM spans s"
