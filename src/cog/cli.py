@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 import typer
 
 from . import config as config_mod
+from . import embed as embed_mod
 from . import projection
 from .importers import chatgpt as chatgpt_importer
 from .importers import claude as claude_importer
@@ -93,6 +94,14 @@ def rebuild() -> None:
     store = _store()
     typer.echo(f"rebuild: {projection.rebuild(store)}")
     store.commit("cog rebuild")
+
+
+@app.command("embed")
+def embed_cmd() -> None:
+    """Embed every canonical span and handle label that is missing."""
+    store = _store()
+    typer.echo(f"embed: {embed_mod.embed_missing(store)}")
+    store.commit("cog embed")
 
 
 @app.command("status")

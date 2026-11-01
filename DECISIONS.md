@@ -21,3 +21,14 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 17. Edge derivation is scoped: `next_in_trace`/`revision_of` per affected trace, `reply` only for `kind='chat_message'` children (notes use `revision_of`), `links_to` only for affected `vault:` documents.
 18. `cog status` groups `item_done.errors` by the text before the first `:` (codes are written as `V2: ...`, `duplicate`, etc.).
 19. `cog status` counts `unembedded` canonical spans against `derived/embeddings.sqlite`; if that cache does not exist, every canonical span counts as unembedded.
+20. `LLM.chat_json` takes an optional `agent` routing label; the real client ignores it and it exists so FakeLLM can pick the right canned queue.
+21. JSON responses are cleaned by stripping one leading/trailing ``` fence, then taking the first `{` to the last `}`.
+22. A server counts as rejecting `response_format` only on HTTP 400/404/422 whose message mentions `response_format` or `json_object`; it is then remembered for the client's lifetime.
+23. `emb.text_sha` stores the span's `text_sha` for spans and `sha(normalize(label))` for handles; a changed hash triggers re-embedding.
+24. FakeLLM embeddings: sha256(text) seeds `numpy.random.default_rng`, giving 64 normal draws normalized to unit length.
+25. Search query tokenisation uses a small built-in English stopword set, drops tokens shorter than 3 chars, dedupes and caps at 16 tokens.
+26. Result scores: FTS uses `1/(60+rank)`, semantic uses cosine, hybrid sums the two RRF weights, random uses 0.0.
+27. `n_assertions` counts distinct assertions citing the span in any reference role; `handles` lists active `handle_member` labels from the `handle_labels` view.
+28. Undated spans share the bucket `undated` for the per-quarter diversity cap.
+29. `channels_in_range` is computed over the base-filtered row set (all filters applied).
+30. `random` mode samples `limit` spans with `random.Random(seed)` and then applies diversification.
