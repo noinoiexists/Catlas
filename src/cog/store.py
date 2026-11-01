@@ -94,29 +94,42 @@ class Store:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
     # ---- paths ---------------------------------------------------------
-    def _append_paths(self, kind: str, records: Iterable) -> list[Path]:
+    def _file_batches(self, kind: str, records: list) -> list[tuple[Path, list]]:
         if kind in _SIMPLE_FILES:
-            return [self.home / _SIMPLE_FILES[kind][0]]
+            return [(self.home / _SIMPLE_FILES[kind][0], records)]
         if kind in _MONTHLY_FILES:
             sub = _MONTHLY_FILES[kind][0]
-            months = {r.ts[:7] for r in records}
-            return [self.home / sub / f"{m}.jsonl" for m in sorted(months)]
+            by_month: dict[str, list] = {}
+            for rec in records:
+                by_month.setdefault(rec.ts[:7], []).append(rec)
+            return [(self.home / sub / f"{m}.jsonl", by_month[m]) for m in sorted(by_month)]
         raise StoreError(f"unknown record kind: {kind}")
 
     # ---- writes --------------------------------------------------------
+    def _append_unlocked(self, kind: str, records: list) -> None:
+        for path, batch in self._file_batches(kind, records):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # "a" only: canonical files are never opened for writing otherwise.
+            with open(path, "a", encoding="utf-8") as fh:
+                for rec in batch:
+                    fh.write(rec.model_dump_json() + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+
     def append(self, kind: str, records: Iterable) -> None:
         records = list(records)
         if not records:
             return
         with self.lock():
-            for path in self._append_paths(kind, records):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                # "a" only: canonical files are never opened for writing otherwise.
-                with open(path, "a", encoding="utf-8") as fh:
-                    for rec in records:
-                        fh.write(rec.model_dump_json() + "\n")
-                    fh.flush()
-                    os.fsync(fh.fileno())
+            self._append_unlocked(kind, records)
+
+    def append_many(self, batches: list[tuple[str, Iterable]]) -> None:
+        """Append several kinds under one lock, so an item's records land together."""
+        prepared = [(kind, list(records)) for kind, records in batches]
+        with self.lock():
+            for kind, records in prepared:
+                if records:
+                    self._append_unlocked(kind, records)
 
     def put_blob(self, data_or_path, ext: str) -> str:
         data = Path(data_or_path).read_bytes() if isinstance(data_or_path, (str, Path)) else data_or_path
