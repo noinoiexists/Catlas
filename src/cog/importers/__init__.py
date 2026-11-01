@@ -46,12 +46,8 @@ def save_new_traces(store: Store, traces: list[Trace], message: str) -> list:
         spans.extend(spans_for_trace(trace))
     if spans:
         store.append("spans", spans)
-    # DECISION: projection.ingest is a no-op stub until step 3; writers call it per §7.
-    try:
-        from .. import projection
+    from .. import projection
 
-        projection.ingest(traces + spans)
-    except ImportError:
-        pass
+    projection.ingest(list(traces) + spans, store.home)
     store.commit(message)
     return spans

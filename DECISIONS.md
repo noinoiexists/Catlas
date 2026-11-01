@@ -16,3 +16,8 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 12. Vault frontmatter `created:`/`date:` is emitted as `YYYY-MM-DDT00:00:00Z` with precision `day`; an unparseable value falls back to mtime/approx/backfill.
 13. `cog import text` uses `locator=""` (neither a message id nor a vault relpath) and `document_title` from `--title` only.
 14. `seg1` leaves a >1800-char block whole if it contains no `". "`, `"? "`, `"! "` or newline boundary.
+15. `projection.ingest(records, home=None)` takes an optional home (defaults to `$COG_HOME`) so writers index into their own store; all writers pass `store.home`.
+16. Canonical-span ordering is `expressed_at` (undated last), `seq`, trace id, span id — the extra tiebreaks make `canonical_id` deterministic when timestamps tie.
+17. Edge derivation is scoped: `next_in_trace`/`revision_of` per affected trace, `reply` only for `kind='chat_message'` children (notes use `revision_of`), `links_to` only for affected `vault:` documents.
+18. `cog status` groups `item_done.errors` by the text before the first `:` (codes are written as `V2: ...`, `duplicate`, etc.).
+19. `cog status` counts `unembedded` canonical spans against `derived/embeddings.sqlite`; if that cache does not exist, every canonical span counts as unembedded.

@@ -2,6 +2,7 @@
 edits make one revision, unchanged files add nothing."""
 
 import shutil
+import sqlite3
 from pathlib import Path
 
 from cog.importers.vault import import_vault
@@ -62,6 +63,48 @@ def test_edit_adds_one_revision_with_correct_parent(fresh_home, tmp_path):
     assert latest.parent == original.id
     assert latest.expressed_at_precision == "exact"
     assert "A new paragraph." in latest.text
+
+
+def test_links_to_edge(fresh_home, tmp_path):
+    vault = _vault(tmp_path)
+    import_vault(Store(fresh_home), vault)
+    conn = sqlite3.connect(fresh_home / "derived" / "index.sqlite")
+    edges = conn.execute(
+        "SELECT src, dst FROM edges WHERE kind='links_to' ORDER BY src, dst"
+    ).fetchall()
+    conn.close()
+    assert ("vault:a.md", "vault:b.md") in edges
+
+
+def test_projection_after_edit_deletes_a_paragraph(fresh_home, tmp_path):
+    vault = _vault(tmp_path)
+    import_vault(Store(fresh_home), vault)
+    path = vault / "a.md"
+    path.write_text(path.read_text().replace("Some paragraph about memory.\n\n", ""))
+    import_vault(Store(fresh_home), vault)
+
+    conn = sqlite3.connect(fresh_home / "derived" / "index.sqlite")
+    deleted = conn.execute(
+        'SELECT id, canonical_id, is_canonical, in_current, first_seen_at FROM spans'
+        " WHERE text LIKE '%Some paragraph about memory.%'"
+    ).fetchall()
+    assert len(deleted) == 1
+    sid, canonical_id, is_canonical, in_current, first_seen_at = deleted[0]
+    assert canonical_id == sid
+    assert is_canonical == 1
+    assert in_current == 0  # text no longer in the latest revision
+    assert first_seen_at == "2023-05-01T00:00:00Z"
+
+    quotes = conn.execute(
+        "SELECT id, trace, is_canonical, in_current FROM spans WHERE text LIKE '> A quoted%'"
+        " ORDER BY trace"
+    ).fetchall()
+    conn.close()
+    assert len(quotes) == 2  # unchanged blockquote in both revisions
+    canonical = [q for q in quotes if q[2] == 1]
+    assert len(canonical) == 1
+    assert all(q[3] == 1 for q in quotes)
+    assert canonical[0] == quotes[0]  # the earliest revision's copy is canonical
 
 
 def test_self_report_and_note_spans(fresh_home, tmp_path):

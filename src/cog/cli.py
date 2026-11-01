@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 import typer
 
 from . import config as config_mod
+from . import projection
 from .importers import chatgpt as chatgpt_importer
 from .importers import claude as claude_importer
 from .importers import text as text_importer
@@ -84,6 +85,36 @@ def import_text(
             refers_to=refers_to,
         ),
     )
+
+
+@app.command("rebuild")
+def rebuild() -> None:
+    """Delete derived/index.sqlite and rebuild it from canonical data."""
+    store = _store()
+    typer.echo(f"rebuild: {projection.rebuild(store)}")
+    store.commit("cog rebuild")
+
+
+@app.command("status")
+def status() -> None:
+    """Counts: traces, spans, handles, assertions, processing and embedding coverage."""
+    report = projection.status_report(_store())
+    for row in report["traces_by_channel_role"]:
+        typer.echo(f"traces {row['channel']} {row['role']}: {row['traces']}")
+    typer.echo(f"spans: {report['spans']}")
+    typer.echo(f"handles: {report['handles']}")
+    for row in report["assertions_by_type_status"]:
+        typer.echo(f"assertions {row['type']} {row['status']}: {row['n']}")
+    for agent in sorted(report["unprocessed"]):
+        typer.echo(
+            f"processed {agent}: {report['processed_by_agent'].get(agent, 0)}"
+            f" unprocessed: {report['unprocessed'][agent]}"
+        )
+    typer.echo(f"unembedded canonical spans: {report['unembedded']}")
+    for code, n in report["errors_by_code"].items():
+        typer.echo(f"item_done errors {code}: {n}")
+    for row in report["unmapped_top"]:
+        typer.echo(f"unmapped {row['label']}: {row['n']}")
 
 
 @app.command("add")
