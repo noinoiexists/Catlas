@@ -51,3 +51,12 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 47. `cog review --type handle` means handle_label + handle_member; `relation` excludes `in_tension_with`, and `tension` is exactly `in_tension_with`.
 48. Refine input is `predicate` or `predicate:subtype`; a replacement that fails validation is not written, but the `refine` adjudication is still recorded (without a replacement).
 49. `run_review` takes injectable `ask`/`say` callables (defaulting to `input`/`print`) so the manual fixture check can be scripted.
+50. The installed `mcp` is 2.x, which renamed FastMCP to MCPServer; the server uses `mcp.server.mcpserver.MCPServer` (same stdio semantics as FastMCP).
+51. Tool bodies are plain functions (`search`, `context`, …); MCP wrappers are named `*_tool` and registered under the spec's tool names.
+52. `propose` accepts a top-level `model` key and moves it into `by.model`; it is not an `Assertion` field.
+53. Handle status is the latest non-rejected label's status; all labels rejected → `rejected`, no labels → `unlabeled` (A7).
+54. `context` includes a scope block; its endorsed handle group is built only from endorsed `same_as` edges.
+55. `document` orders chat messages by `expressed_at` (undated last, id tiebreak) and notes by walking parent links from each head.
+56. `timeline`'s denominator is canonical self spans with `in_current=1` and `on_main_path=1`; with no query or handle, matching equals total.
+57. `coverage` reports unprocessed traces only for extract-1 and link-1 (consolidate has no per-trace work).
+58. `assertions` returns the stored assertion JSON plus its computed status, ordered `ts DESC, id ASC`.

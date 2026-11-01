@@ -9,6 +9,7 @@ import typer
 
 from . import config as config_mod
 from . import embed as embed_mod
+from . import mcp_server
 from . import projection
 from . import review as review_mod
 from .pipeline import run as pipeline
@@ -150,6 +151,12 @@ def process(
         typer.confirm("Proceed?", abort=True)
     typer.echo(f"process: {pipeline.run_pipeline(store, only, limit, sample)}")
     store.commit("cog process")
+
+
+@app.command("mcp")
+def mcp() -> None:
+    """Start the MCP stdio server."""
+    mcp_server.run()
 
 
 @app.command("review")
