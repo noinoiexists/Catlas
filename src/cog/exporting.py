@@ -19,7 +19,8 @@ ROLE_LABEL = {
 
 def _safe_name(document: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", document).strip("-")
-    return name or "document"
+    # DECISION: drop a trailing .md so "vault:a.md" exports as vault-a.md, not vault-a.md.md.
+    return name.removesuffix(".md") or "document"
 
 
 def _latest(history: list) -> object:

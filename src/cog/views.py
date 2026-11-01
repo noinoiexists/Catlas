@@ -223,7 +223,7 @@ def generate_views(store: Store, vault: Path) -> dict:
 
     (out / "index.md").write_text("\n".join(index) + "\n", encoding="utf-8")
     (out / "tensions.md").write_text(tensions, encoding="utf-8")
-    return {"handles": len(rows), "documents": 2 + len(rows)}
+    return {"handles": len(rows)}
 
 
 def _tensions(conn: sqlite3.Connection) -> str:

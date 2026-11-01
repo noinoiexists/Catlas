@@ -70,3 +70,4 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 66. `verify` fails if `git diff HEAD` cannot run in `$COG_HOME` (missing repo or missing HEAD).
 67. `cite-check` exits non-zero when a citation span is missing or a quoted citation does not match.
 68. `cog sync` runs vault import (when set), embed, the same confirmed process plan, then views (when `COG_VAULT` is set).
+69. Export strips a trailing `.md` from the sanitized document id so `vault:a.md` becomes `vault-a.md`, not `vault-a.md.md`.
