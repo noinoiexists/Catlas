@@ -1,18 +1,35 @@
-"""CLI entry point (PLAN §18). Step 1 exposes `cog init` only."""
+"""CLI entry point (PLAN §18). Steps 1–2: init, imports, add."""
 
 from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Literal
 
 import typer
 
 from . import config as config_mod
-from .store import init_home
+from .importers import chatgpt as chatgpt_importer
+from .importers import claude as claude_importer
+from .importers import text as text_importer
+from .importers import vault as vault_importer
+from .store import Store, init_home
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
+import_app = typer.Typer(no_args_is_help=True)
+app.add_typer(import_app, name="import")
 
 
 @app.callback()
 def main() -> None:
     config_mod.check_fts5()
+
+
+def _store() -> Store:
+    return Store(config_mod.load().home)
+
+
+def _report(label: str, counts: dict) -> None:
+    typer.echo(f"{label}: {counts}")
 
 
 @app.command("init")
@@ -21,3 +38,59 @@ def init() -> None:
     cfg = config_mod.load()
     init_home(cfg.home)
     typer.echo(f"Initialized COG home at {cfg.home}")
+
+
+@import_app.command("chatgpt")
+def import_chatgpt(path: Annotated[Path, typer.Argument(exists=True)]) -> None:
+    """Import a ChatGPT export (.zip or conversations.json)."""
+    _report("chatgpt", chatgpt_importer.import_chatgpt(_store(), path))
+
+
+@import_app.command("claude")
+def import_claude(path: Annotated[Path, typer.Argument(exists=True)]) -> None:
+    """Import a Claude export (.zip or conversations.json)."""
+    _report("claude", claude_importer.import_claude(_store(), path))
+
+
+@import_app.command("vault")
+def import_vault() -> None:
+    """Import the Obsidian vault at $COG_VAULT."""
+    cfg = config_mod.load()
+    if cfg.vault is None:
+        typer.echo("COG_VAULT is not set.", err=True)
+        raise typer.Exit(1)
+    _report("vault", vault_importer.import_vault(_store(), cfg.vault))
+
+
+@import_app.command("text")
+def import_text(
+    path: Annotated[Path, typer.Argument(exists=True)],
+    channel: Annotated[str, typer.Option("--channel")],
+    title: Annotated[str | None, typer.Option("--title")] = None,
+    date: Annotated[str | None, typer.Option("--date")] = None,
+    author: Annotated[Literal["self", "external_human"], typer.Option("--author")] = "self",
+    refers_to: Annotated[str | None, typer.Option("--refers-to")] = None,
+) -> None:
+    """Import a plain-text document as one trace."""
+    _report(
+        "text",
+        text_importer.import_text(
+            _store(),
+            path,
+            channel=channel,
+            title=title,
+            date=date,
+            author=author,
+            refers_to=refers_to,
+        ),
+    )
+
+
+@app.command("add")
+def add(
+    text: Annotated[str, typer.Argument()],
+    self_report: Annotated[bool, typer.Option("--self-report")] = False,
+    refers_to: Annotated[str | None, typer.Option("--refers-to")] = None,
+) -> None:
+    """Add a CLI fragment, or a dated self-report with --self-report."""
+    _report("add", text_importer.add_fragment(_store(), text, self_report, refers_to))

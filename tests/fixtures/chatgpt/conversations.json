@@ -1,0 +1,190 @@
+[
+  {
+    "title": "Edited question",
+    "create_time": 1700000000.0,
+    "id": "conv-A",
+    "current_node": "n-asst2",
+    "mapping": {
+      "n-user-old": {
+        "id": "n-user-old",
+        "parent": null,
+        "children": [],
+        "message": {
+          "id": "n-user-old",
+          "role": "user",
+          "create_time": 1700000100.5,
+          "content": {"content_type": "text", "parts": ["What is entropy?"]},
+          "metadata": {}
+        }
+      },
+      "n-user-new": {
+        "id": "n-user-new",
+        "parent": null,
+        "children": ["n-system"],
+        "message": {
+          "id": "n-user-new",
+          "role": "user",
+          "create_time": 1700000101.0,
+          "content": {
+            "content_type": "text",
+            "parts": ["What is entropy, really? I mean in information theory."]
+          },
+          "metadata": {}
+        }
+      },
+      "n-system": {
+        "id": "n-system",
+        "parent": "n-user-new",
+        "children": ["n-hidden"],
+        "message": {
+          "id": "n-system",
+          "role": "system",
+          "create_time": 1700000102.0,
+          "content": {"content_type": "text", "parts": ["You are a helpful assistant."]},
+          "metadata": {}
+        }
+      },
+      "n-hidden": {
+        "id": "n-hidden",
+        "parent": "n-system",
+        "children": ["n-tool"],
+        "message": {
+          "id": "n-hidden",
+          "role": "user",
+          "create_time": 1700000103.0,
+          "content": {"content_type": "text", "parts": ["[hidden context]"]},
+          "metadata": {"is_visually_hidden_from_conversation": true}
+        }
+      },
+      "n-tool": {
+        "id": "n-tool",
+        "parent": "n-hidden",
+        "children": ["n-asst1"],
+        "message": {
+          "id": "n-tool",
+          "role": "tool",
+          "create_time": 1700000104.0,
+          "content": {"content_type": "text", "parts": ["tool output"]},
+          "metadata": {}
+        }
+      },
+      "n-asst1": {
+        "id": "n-asst1",
+        "parent": "n-tool",
+        "children": ["n-multimodal"],
+        "message": {
+          "id": "n-asst1",
+          "role": "assistant",
+          "create_time": 1700000200.0,
+          "content": {
+            "content_type": "text",
+            "parts": ["Entropy is a measure of uncertainty in a distribution."]
+          },
+          "metadata": {}
+        }
+      },
+      "n-multimodal": {
+        "id": "n-multimodal",
+        "parent": "n-asst1",
+        "children": ["n-noct"],
+        "message": {
+          "id": "n-multimodal",
+          "role": "user",
+          "create_time": 1700000300.0,
+          "content": {
+            "content_type": "multimodal_text",
+            "parts": [
+              "Look at this diagram: ",
+              {"content_type": "image_asset_pointer", "asset_pointer": "file-1"}
+            ]
+          },
+          "metadata": {}
+        }
+      },
+      "n-noct": {
+        "id": "n-noct",
+        "parent": "n-multimodal",
+        "children": ["n-asst2"],
+        "message": {
+          "id": "n-noct",
+          "role": "user",
+          "content": {"content_type": "text", "parts": ["No timestamp here."]},
+          "metadata": {}
+        }
+      },
+      "n-asst2": {
+        "id": "n-asst2",
+        "parent": "n-noct",
+        "children": [],
+        "message": {
+          "id": "n-asst2",
+          "role": "assistant",
+          "create_time": 1700000400.0,
+          "content": {"content_type": "text", "parts": ["Final answer."]},
+          "metadata": {}
+        }
+      }
+    }
+  },
+  {
+    "conversation_id": "conv-B",
+    "title": "Second chat",
+    "create_time": 1700100000.0,
+    "current_node": "b-asst",
+    "mapping": {
+      "b-user": {
+        "id": "b-user",
+        "parent": null,
+        "children": ["b-asst"],
+        "message": {
+          "id": "b-user",
+          "role": "user",
+          "create_time": 1700100010.0,
+          "content": {"content_type": "text", "parts": ["A short note on sleep."]},
+          "metadata": {}
+        }
+      },
+      "b-asst": {
+        "id": "b-asst",
+        "parent": "b-user",
+        "children": ["b-empty"],
+        "message": {
+          "id": "b-asst",
+          "role": "assistant",
+          "create_time": 1700100020.0,
+          "content": {"content_type": "text", "parts": ["Sleep consolidates memory."]},
+          "metadata": {}
+        }
+      },
+      "b-empty": {
+        "id": "b-empty",
+        "parent": "b-asst",
+        "children": ["b-code"],
+        "message": {
+          "id": "b-empty",
+          "role": "user",
+          "create_time": 1700100030.0,
+          "content": {"content_type": "text", "parts": [""]},
+          "metadata": {}
+        }
+      },
+      "b-code": {
+        "id": "b-code",
+        "parent": "b-empty",
+        "children": ["b-nomsg"],
+        "message": {
+          "id": "b-code",
+          "role": "assistant",
+          "create_time": 1700100040.0,
+          "content": {"content_type": "code", "parts": ["print(1)"]},
+          "metadata": {}
+        }
+      },
+      "b-nomsg": {
+        "id": "b-nomsg",
+        "parent": "b-code",
+        "children": []
+      }
+    }
+  }
+]
