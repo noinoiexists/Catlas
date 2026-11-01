@@ -1,0 +1,31 @@
+version: "1"
+unit_types:
+  question: "raises or poses a question"
+  idea: "proposes an idea, hypothesis or possibility"
+  intuition: "expresses a hunch or not-yet-articulated sense"
+  claim: "asserts something as true"
+  framework_use: "applies a named framework, model or method"
+  analogy: "draws a comparison between different domains"
+  doubt: "expresses uncertainty or skepticism"
+  plan: "states an intention to investigate or do something"
+  observation: "reports something noticed"
+  assent_only: "merely agrees with preceding text without adding content"
+relations:                      # subject = later span, object = earlier span
+  develops: "extends or elaborates the earlier idea"
+  revises: "changes the position expressed earlier"
+  restates: "expresses substantially the same content again"
+  answers: "addresses a question raised earlier"
+  reopens: "raises again a question the earlier span treated as settled"
+  applies_framework: "applies an approach used earlier to different subject matter"
+  analogous_to: "shares structure with the earlier span across different subject matter"
+  in_tension_with: "pulls against the earlier span"
+  part_of_same_project: "contributes to the same project or investigation"
+  takes_up_ai_suggestion: "adopts or builds on an idea first stated by an AI assistant"
+  pushes_back_on: "disputes an AI assistant's statement"
+tension_subtypes: [logical_contradiction, pragmatic_tension, diachronic_change, context_dependent]
+handle_kinds: [question, idea, framework, project, motif, unknown]
+handle_identity: [same_as, narrower_than]
+authorship: [likely_external_text]
+challenge: [factual_dispute]
+hypothesis: [pattern]
+handle_member: [member_of]
