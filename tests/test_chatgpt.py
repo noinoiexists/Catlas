@@ -79,6 +79,45 @@ def test_spans_are_written(fresh_home):
         assert traces[span.trace].text[span.start : span.end] == span.text
 
 
+def test_real_export_author_role_shape(fresh_home, tmp_path):
+    """Real exports put the role at message.author.role, with no top-level role."""
+    data = [
+        {
+            "conversation_id": "real-1",
+            "title": "Real shape",
+            "create_time": 1700000000.0,
+            "current_node": "a",
+            "mapping": {
+                "u": {
+                    "id": "u", "parent": None, "children": ["a"],
+                    "message": {
+                        "id": "u", "author": {"role": "user", "name": None},
+                        "create_time": 1700000001.0,
+                        "content": {"content_type": "text", "parts": ["Hello there"]},
+                        "metadata": {},
+                    },
+                },
+                "a": {
+                    "id": "a", "parent": "u", "children": [],
+                    "message": {
+                        "id": "a", "author": {"role": "assistant", "name": None},
+                        "create_time": 1700000002.0,
+                        "content": {"content_type": "text", "parts": ["General Kenobi"]},
+                    },
+                },
+            },
+        }
+    ]
+    path = tmp_path / "conversations.json"
+    path.write_text(__import__("json").dumps(data))
+    counts = import_chatgpt(Store(fresh_home), path)
+    assert counts["new"] == 2
+    traces = {t.locator: t for t in Store(fresh_home).iter_traces()}
+    assert traces["u"].role == "self"
+    assert traces["a"].role == "ai_assistant"
+    assert traces["a"].parent == traces["u"].id
+
+
 def test_reimport_adds_no_traces(fresh_home):
     import_chatgpt(Store(fresh_home), FIXTURE)
     before = list(Store(fresh_home).iter_traces())

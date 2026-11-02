@@ -171,11 +171,17 @@ def process(
     if only not in (None, "extract", "link", "consolidate"):
         typer.echo("--only must be extract, link or consolidate.", err=True)
         raise typer.Exit(1)
+    cfg = config_mod.load()
+    if only == "consolidate" and not cfg.embed_model:
+        typer.echo("no embedding model configured; consolidation disabled")
+        return
     store = _store()
     planned = pipeline.plan(store, only, limit, sample)
     if only == "consolidate" and not planned["pending_handles"]:
         typer.echo("no pending handles")
         return
+    if not cfg.embed_model and only in (None, "consolidate"):
+        typer.echo("no embedding model configured; semantic search and consolidation disabled")
     typer.echo(
         f"planned LLM calls: extract {planned['extract_calls']}, "
         f"link {planned['link_calls']}, consolidate <= {planned['consolidate_calls']} "

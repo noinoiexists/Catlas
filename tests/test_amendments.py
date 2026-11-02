@@ -307,6 +307,29 @@ def test_a23_link_metrics(fresh_home, tmp_path):
     assert metrics["degraded"] is True
 
 
+def test_consolidation_is_skipped_without_embed_model(fresh_home, fake_llm, monkeypatch):
+    store = Store(fresh_home)
+    text = "A thought worth keeping."
+    spans = _append(store, [_trace("doc:x", "x", text)])
+    now = ids.utc_now()
+    user = AgentRef(kind="user")
+    assertions = [
+        Assertion(id="as_label_x", ts=now, by=user, level="record", type="handle_label",
+                  predicate="idea", subject=["hd_x"], label="a thought", vocab_version="1"),
+        Assertion(id="as_member_x", ts=now, by=user, level="record", type="handle_member",
+                  predicate="member_of", subject=[spans[0].id], object=["hd_x"],
+                  vocab_version="1"),
+    ]
+    store.append("assertions", assertions)
+    projection.ingest(assertions, fresh_home)
+    monkeypatch.delenv("COG_EMBED_MODEL", raising=False)
+
+    calls = len(fake_llm.calls)
+    run_pipeline(store, only="consolidate")
+    assert len(fake_llm.calls) == calls
+    assert [item["id"] for item in pending_consolidation(store)] == ["hd_x"]
+
+
 # A18: shuffled assertion files rebuild to identical table dumps
 def test_a18_shuffled_assertion_files_rebuild_identically(fresh_home, tmp_path):
     store = Store(fresh_home)

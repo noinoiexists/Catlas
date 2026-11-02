@@ -28,22 +28,22 @@ def _join_parts(parts: list) -> str:
 
 
 def _depths(mapping: dict) -> dict[str, int]:
+    """Distance from the root, computed iteratively (real exports can be deep)."""
     depths: dict[str, int] = {}
-
-    def depth(nid: str, guard: tuple[str, ...] = ()) -> int:
-        if nid in depths:
-            return depths[nid]
-        if nid in guard:  # broken/cyclic export
-            depths[nid] = 0
-            return 0
-        node = mapping.get(nid) or {}
-        parent = node.get("parent")
-        value = 0 if not parent or parent not in mapping else depth(parent, guard + (nid,)) + 1
-        depths[nid] = value
-        return value
-
-    for nid in mapping:
-        depth(nid)
+    for start in mapping:
+        if start in depths:
+            continue
+        path: list[str] = []
+        seen: set[str] = set()
+        current = start
+        while current and current in mapping and current not in depths and current not in seen:
+            seen.add(current)
+            path.append(current)
+            current = (mapping[current] or {}).get("parent")
+        base = depths[current] if current in depths else -1
+        for nid in reversed(path):
+            base += 1
+            depths[nid] = base
     return depths
 
 
@@ -89,7 +89,10 @@ def import_chatgpt(store: Store, path: Path) -> dict:
             if not isinstance(message, dict):
                 ignore("no_message")
                 continue
-            role = message.get("role")
+            # Real exports put the role under message.author.role; older exports and our
+            # fixture use a top-level role. Support both (§8.2 says "role", not its path).
+            author = message.get("author")
+            role = (author.get("role") if isinstance(author, dict) else None) or message.get("role")
             if role in ("system", "tool"):
                 ignore(f"role:{role}")
                 continue

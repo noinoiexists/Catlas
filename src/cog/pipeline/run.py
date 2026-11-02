@@ -81,7 +81,13 @@ def plan(store: Store, only: str | None = None, limit: int | None = None, sample
     link_ids = {t.id for t in link_pending}
     extract_items = [t for t in selected if t.id in extract_ids]
     link_items = [t for t in selected if t.id in link_ids]
-    consolidation = pending_consolidation(store) if only in (None, "consolidate") else []
+    # Without an embedding model there are no label-vector candidates. Skipping keeps
+    # handles pending instead of marking them consolidated with nothing proposed.
+    consolidation = (
+        pending_consolidation(store)
+        if only in (None, "consolidate") and config_mod.load().embed_model
+        else []
+    )
 
     link_calls = 0
     for trace in link_items:  # DECISION: estimate counts one call per group of <=3 spans.
@@ -388,7 +394,7 @@ def run_pipeline(
         summary["link"] = result["items"]
         summary["calls"] += result["calls"]
         summary["assertions"] += result["assertions"]
-    if only in (None, "consolidate"):
+    if only in (None, "consolidate") and cfg.embed_model:
         result = _consolidate_phase(store, llm, vocab, version, cfg.llm_model)
         summary["consolidate"] = result["calls"]
         summary["calls"] += result["calls"]

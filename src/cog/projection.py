@@ -406,19 +406,28 @@ def _span_ids(conn: sqlite3.Connection, trace_id: str) -> list[str]:
     ]
 
 
+def _chunks(values, size: int = 400):
+    values = list(values)
+    for start in range(0, len(values), size):
+        yield values[start : start + size]
+
+
+def _delete_edges(conn: sqlite3.Connection, kind: str, ids) -> None:
+    for chunk in _chunks(ids):
+        marks = ",".join("?" for _ in chunk)
+        conn.execute(
+            f"DELETE FROM edges WHERE kind=? AND (src IN ({marks}) OR dst IN ({marks}))",
+            [kind] + chunk + chunk,
+        )
+
+
 def _derive_edges(conn: sqlite3.Connection, affected_traces: set[str], affected_docs: set[str]) -> None:
     affected_spans: set[str] = set()
-    for tid in affected_traces:
+    for tid in sorted(affected_traces):
         affected_spans.update(_span_ids(conn, tid))
 
-    placeholders = ",".join("?" for _ in affected_spans) or "NULL"
-    params = tuple(affected_spans)
-
     # next_in_trace
-    conn.execute(
-        f"DELETE FROM edges WHERE kind='next_in_trace' AND (src IN ({placeholders}) OR dst IN ({placeholders}))",
-        params + params,
-    )
+    _delete_edges(conn, "next_in_trace", affected_spans)
     for tid in sorted(affected_traces):
         ids = _span_ids(conn, tid)
         conn.executemany(
@@ -427,12 +436,7 @@ def _derive_edges(conn: sqlite3.Connection, affected_traces: set[str], affected_
         )
 
     # revision_of (notes)
-    tph = ",".join("?" for _ in affected_traces) or "NULL"
-    tparams = tuple(affected_traces)
-    conn.execute(
-        f"DELETE FROM edges WHERE kind='revision_of' AND (src IN ({tph}) OR dst IN ({tph}))",
-        tparams + tparams,
-    )
+    _delete_edges(conn, "revision_of", affected_traces)
     for tid in sorted(affected_traces):
         row = conn.execute("SELECT parent FROM traces WHERE id=?", (tid,)).fetchone()
         if row and row[0]:
@@ -441,14 +445,16 @@ def _derive_edges(conn: sqlite3.Connection, affected_traces: set[str], affected_
             )
 
     # reply (chat): last span of the parent trace -> first span of the child
-    conn.execute(
-        f"DELETE FROM edges WHERE kind='reply' AND (src IN ({placeholders}) OR dst IN ({placeholders}))",
-        params + params,
-    )
-    children = conn.execute(
-        f"SELECT id, parent FROM traces WHERE kind='chat_message' AND (id IN ({tph}) OR parent IN ({tph}))",
-        tparams + tparams,
-    ).fetchall()
+    _delete_edges(conn, "reply", affected_spans)
+    children: set[tuple[str, str]] = set()
+    for chunk in _chunks(affected_traces):
+        marks = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            "SELECT id, parent FROM traces WHERE kind='chat_message'"
+            f" AND (id IN ({marks}) OR parent IN ({marks}))",
+            chunk + chunk,
+        ).fetchall()
+        children.update((row[0], row[1]) for row in rows)
     for child_id, parent_id in sorted(children):
         if not parent_id:
             continue
@@ -460,10 +466,12 @@ def _derive_edges(conn: sqlite3.Connection, affected_traces: set[str], affected_
                 (parent_spans[-1], child_spans[0]),
             )
 
-    # links_to (vault documents)
-    conn.execute(
-        f"DELETE FROM edges WHERE kind='links_to' AND src IN ({tph})", tparams
-    )
+    # links_to (vault documents): edge src is a document id, not a trace id
+    for chunk in _chunks(affected_docs):
+        marks = ",".join("?" for _ in chunk)
+        conn.execute(
+            f"DELETE FROM edges WHERE kind='links_to' AND src IN ({marks})", chunk
+        )
     stems: dict[str, str] = {}
     for (doc,) in conn.execute("SELECT DISTINCT document FROM traces WHERE document LIKE 'vault:%'"):
         rel = doc[len("vault:"):]

@@ -82,3 +82,8 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 78. `propose` mints every distinct `hd_new` / `hd_new:<slug>` sentinel in a `handle_label` subject and always returns `minted_handles`.
 79. `meta.repeat_of` points at the most recent earlier trace whose text is byte-identical (A15).
 80. `cog process --only consolidate` prints "no pending handles" and exits 0 before writing any run records when the pending set is empty (A12).
+81. ChatGPT roles are read from `message.author.role` with a fallback to top-level `message.role`; the real export only has the former.
+82. Edge derivation chunks `IN (...)` lists at 400 ids so a 19k-message bulk import stays below SQLite's variable limit.
+83. `links_to` edges are deleted by affected document ids (they are document-to-document edges, not trace edges).
+84. With no `COG_EMBED_MODEL`, the consolidate phase is skipped entirely (no item_done, no fingerprints), so handles stay pending until an embedding model exists; `cog process` prints one line.
+85. ChatGPT depth computation is iterative, so very deep real conversations cannot hit Python's recursion limit.
