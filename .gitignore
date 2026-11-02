@@ -2,3 +2,12 @@
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# User data, never commit
+ChatGPT Export 31-10-2026/
+data/
+vault/
+imports/
+calibration/
+exports/
+.DS_Store

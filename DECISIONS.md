@@ -87,3 +87,5 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 83. `links_to` edges are deleted by affected document ids (they are document-to-document edges, not trace edges).
 84. With no `COG_EMBED_MODEL`, the consolidate phase is skipped entirely (no item_done, no fingerprints), so handles stay pending until an embedding model exists; `cog process` prints one line.
 85. ChatGPT depth computation is iterative, so very deep real conversations cannot hit Python's recursion limit.
+86. A6 real-import spot-check (2026-11-02): 20/20 sampled chat spans matched the raw export on role, trace text, span containment and export-md content; the 10-note half is pending because the vault has no notes yet.
+87. Calibration batches use `--sample` rather than `--limit`, because the oldest traces have almost no earlier corpus for link candidates; A3 exists for this.
