@@ -307,6 +307,50 @@ def test_a23_link_metrics(fresh_home, tmp_path):
     assert metrics["degraded"] is True
 
 
+def test_failed_llm_call_keeps_unit_pending(fresh_home):
+    from cog.models import RunRecord
+
+    store = Store(fresh_home)
+    failed_trace = _trace("doc:failed", "f", "A thought that must be retried.")
+    dropped_trace = _trace("doc:dropped", "d", "A thought whose proposal was invalid.")
+    _append(store, [failed_trace, dropped_trace])
+    span = self_spans(fresh_home, failed_trace.id)[0]
+
+    records = [
+        RunRecord(
+            id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent="extract-1",
+            run=ids.new_id("run_"), unit=f"trace:{failed_trace.id}", trace=failed_trace.id,
+            errors=["APIStatusError: Error code: 402 - Payment Required"],
+        ),
+        RunRecord(
+            id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent="link-1",
+            run=ids.new_id("run_"), unit=f"trace:{failed_trace.id}", trace=failed_trace.id,
+            judged_pairs=[(span["id"], "sp_other")],
+            errors=["APIStatusError: Error code: 402 - Payment Required"],
+        ),
+        RunRecord(
+            id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent="extract-1",
+            run=ids.new_id("run_"), unit=f"trace:{dropped_trace.id}", trace=dropped_trace.id,
+            errors=["V2: quote not found verbatim in sp_x"],
+        ),
+    ]
+    projection.ingest(records, fresh_home)
+
+    assert [t.id for t in pending_traces(store, "extract-1")] == [failed_trace.id]
+    # link never ran for the dropped trace either, so both remain pending for link
+    assert {t.id for t in pending_traces(store, "link-1")} == {
+        failed_trace.id, dropped_trace.id,
+    }
+    conn = sqlite3.connect(fresh_home / "derived" / "index.sqlite")
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM judged_pairs").fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM processed WHERE unit = ?", (f"trace:{dropped_trace.id}",)
+        ).fetchone()[0] == 1  # a validation drop is processed; an API failure is not
+    finally:
+        conn.close()
+
+
 def test_pipeline_checkpoints_each_batch(fresh_home, fake_llm, monkeypatch):
     from cog.pipeline import run as run_mod
 

@@ -94,10 +94,22 @@ def plan(store: Store, only: str | None = None, limit: int | None = None, sample
         else []
     )
 
-    link_calls = 0
-    for trace in link_items:  # DECISION: estimate counts one call per group of <=3 spans.
-        count = len(self_spans(store.home, trace.id))
-        link_calls += math.ceil(count / 3) if count else 0
+    # DECISION: estimate one call per group of <=3 spans, from a single grouped query
+    # (never open one connection per trace: that made a 9k-trace plan scan take minutes).
+    span_counts: dict[str, int] = {}
+    if link_items:
+        conn = projection.connect(store.home)
+        try:
+            span_counts = {
+                row[0]: row[1]
+                for row in conn.execute(
+                    "SELECT trace, COUNT(*) FROM spans"
+                    " WHERE is_canonical = 1 AND author = 'self' GROUP BY trace"
+                )
+            }
+        finally:
+            conn.close()
+    link_calls = sum(math.ceil(span_counts.get(trace.id, 0) / 3) for trace in link_items)
     return {
         "extract_items": extract_items,
         "link_items": link_items,
@@ -201,6 +213,7 @@ def _extract_phase(store, items, llm, vocab, version, model) -> dict:
             usage: dict = {}
             if error:
                 errors.append(error)
+                usage = {"failed": True}
             else:
                 obj, usage = outcome
                 assertions = extract_mod.extract_assertions(
@@ -284,6 +297,7 @@ def _link_phase(store, items, llm, vocab, version, model) -> dict:
                 outcome, error = by_call[id(call)]
                 if error:
                     errors.append(error)
+                    usage["failed"] = True
                     continue
                 obj, call_usage = outcome
                 _merge_usage(usage, call_usage)
@@ -362,6 +376,7 @@ def _consolidate_phase(store, llm, vocab, version, model) -> dict:
                 )
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{type(exc).__name__}: {exc}")
+                usage["failed"] = True
             _merge_usage(totals, usage)
         ctx = validator.context_from_store(store)
         accepted = _accept(ctx, assertions, errors)
@@ -387,6 +402,7 @@ def run_pipeline(
     only: str | None = None,
     limit: int | None = None,
     sample: int | None = None,
+    planned: dict | None = None,
     llm=None,
 ) -> dict:
     llm = llm or get_llm()
@@ -394,7 +410,7 @@ def run_pipeline(
     embed_mod.embed_missing(store, llm)  # step 0; no-op in FTS-only mode (A20)
     vocab = validator.load_vocab(store.home)
     version = str(vocab.get("version", "1"))
-    planned = plan(store, only, limit, sample)
+    planned = planned or plan(store, only, limit, sample)
 
     summary = {"extract": 0, "link": 0, "consolidate": 0, "calls": 0, "assertions": 0}
     if only in (None, "extract") and planned["extract_items"]:

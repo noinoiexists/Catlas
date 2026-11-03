@@ -256,6 +256,31 @@ def canonical_pair(a: str, b: str) -> tuple[str, str]:
     return (a, b) if a <= b else (b, a)
 
 
+_INFRA_ERROR_PREFIXES = (
+    "APIStatusError",
+    "APIConnectionError",
+    "APITimeoutError",
+    "RateLimitError",
+    "AuthenticationError",
+    "PermissionDeniedError",
+    "NotFoundError",
+    "BadRequestError",
+    "InternalServerError",
+    "LLMError",
+)
+
+
+def item_failed(record: RunRecord) -> bool:
+    """True when the LLM call itself failed, so the unit was not actually processed.
+
+    Such an item must stay pending; otherwise a quota outage (HTTP 402) silently
+    marks thousands of traces as processed with no assertions.
+    """
+    if record.usage.get("failed"):
+        return True
+    return any(error.startswith(_INFRA_ERROR_PREFIXES) for error in record.errors)
+
+
 def _active_label(conn: sqlite3.Connection, handle: str) -> dict | None:
     row = conn.execute(
         "SELECT label, kind, ts, assertion FROM handle_labels WHERE handle = ?"
@@ -323,6 +348,10 @@ def _insert_run(conn: sqlite3.Connection, r: RunRecord) -> None:
         return
     if not r.unit:
         return  # A11: item_done requires a unit
+    if item_failed(r):
+        # Keep the record for audit, but do not mark the unit processed, do not
+        # record judged pairs (the model never judged them), and do not consolidate.
+        return
     conn.execute(
         "INSERT OR REPLACE INTO processed(agent, unit, run, ts) VALUES (?,?,?,?)",
         (r.agent, r.unit, r.run, r.ts),

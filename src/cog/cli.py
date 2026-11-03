@@ -189,7 +189,7 @@ def process(
     )
     if not yes:
         typer.confirm("Proceed?", abort=True)
-    typer.echo(f"process: {pipeline.run_pipeline(store, only, limit, sample)}")
+    typer.echo(f"process: {pipeline.run_pipeline(store, only, limit, sample, planned=planned)}")
     store.commit("cog process")
 
 
@@ -251,7 +251,7 @@ def sync(yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
     )
     if not yes:
         typer.confirm("Proceed?", abort=True)
-    typer.echo(f"process: {pipeline.run_pipeline(store)}")
+    typer.echo(f"process: {pipeline.run_pipeline(store, planned=planned)}")
     if cfg.vault is not None:
         typer.echo(f"views: {views_mod.generate_views(store, cfg.vault)}")
     store.commit("cog sync")
