@@ -20,6 +20,11 @@ EXTRACT = "extract-1"
 LINK = "link-1"
 CONSOLIDATE = "consolidate-1"
 
+# DECISION: phases are processed in bounded batches. Each item's assertions and
+# item_done are written as soon as its batch completes, so a full run shows progress,
+# bounds memory, and a crash loses at most one batch instead of the whole phase.
+ITEM_BATCH = 32
+
 
 def _chrono(trace):
     """A13: one ordering key, with precision rank breaking timestamp ties."""
@@ -155,66 +160,70 @@ def _extract_phase(store, items, llm, vocab, version, model) -> dict:
     by = AgentRef(kind="agent", agent=EXTRACT, model=model, prompt_sha=prompt_sha, run=run_id)
     traces_by_id = {trace.id: trace for trace in store.iter_traces()}
 
-    jobs = []
-    for trace in items:
-        spans = self_spans(store.home, trace.id)
-        span_map = {span["id"]: span["text"] for span in spans}
-        ai_span_ids: set[str] = set()
-        preceding = None
-        parent = traces_by_id.get(trace.parent) if trace.parent else None
-        if parent is not None and parent.role == "ai_assistant":
-            ai_spans = trace_spans(store.home, parent.id)
-            ai_span_ids = {span["id"] for span in ai_spans}
-            preceding = "\n".join(f"[{s['id']}] {s['text']}" for s in ai_spans)[:2000]
-        handles = extract_mod.select_handles(store.home, list(span_map))
-        jobs.append(
-            {
-                "trace": trace,
-                "span_map": span_map,
-                "ai_span_ids": ai_span_ids,
-                "user": extract_mod.build_user_message(trace, spans, preceding, handles),
-            }
-        )
-
-    outcomes = _parallel(
-        [
-            lambda job=job: llm.chat_json(
-                system, job["user"], extract_mod.ExtractResult, agent=EXTRACT
-            )
-            for job in jobs
-        ]
-    )
-
     totals: dict = {}
     assertions_total = 0
-    for job, (outcome, error) in zip(jobs, outcomes):
-        errors: list[str] = []
-        assertions = []
-        usage: dict = {}
-        if error:
-            errors.append(error)
-        else:
-            obj, usage = outcome
-            assertions = extract_mod.extract_assertions(
-                obj, job["span_map"], job["ai_span_ids"], by, version, errors
+    items_done = 0
+    for start in range(0, len(items), ITEM_BATCH):
+        batch = items[start : start + ITEM_BATCH]
+        jobs = []
+        for trace in batch:
+            spans = self_spans(store.home, trace.id)
+            span_map = {span["id"]: span["text"] for span in spans}
+            ai_span_ids: set[str] = set()
+            preceding = None
+            parent = traces_by_id.get(trace.parent) if trace.parent else None
+            if parent is not None and parent.role == "ai_assistant":
+                ai_spans = trace_spans(store.home, parent.id)
+                ai_span_ids = {span["id"] for span in ai_spans}
+                preceding = "\n".join(f"[{s['id']}] {s['text']}" for s in ai_spans)[:2000]
+            handles = extract_mod.select_handles(store.home, list(span_map))
+            jobs.append(
+                {
+                    "trace": trace,
+                    "span_map": span_map,
+                    "ai_span_ids": ai_span_ids,
+                    "user": extract_mod.build_user_message(trace, spans, preceding, handles),
+                }
             )
-        ctx = validator.context_from_store(store)
-        accepted = _accept(ctx, assertions, errors)
-        record = RunRecord(
-            id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent=EXTRACT,
-            run=run_id, unit=f"trace:{job['trace'].id}", trace=job["trace"].id,
-            model=model, prompt_sha=prompt_sha, errors=errors, usage=dict(usage),
+
+        outcomes = _parallel(
+            [
+                lambda job=job: llm.chat_json(
+                    system, job["user"], extract_mod.ExtractResult, agent=EXTRACT
+                )
+                for job in jobs
+            ]
         )
-        _write_item(store, accepted, record)
-        _merge_usage(totals, usage)
-        assertions_total += len(accepted)
+
+        for job, (outcome, error) in zip(jobs, outcomes):
+            errors: list[str] = []
+            assertions = []
+            usage: dict = {}
+            if error:
+                errors.append(error)
+            else:
+                obj, usage = outcome
+                assertions = extract_mod.extract_assertions(
+                    obj, job["span_map"], job["ai_span_ids"], by, version, errors
+                )
+            ctx = validator.context_from_store(store)
+            accepted = _accept(ctx, assertions, errors)
+            record = RunRecord(
+                id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent=EXTRACT,
+                run=run_id, unit=f"trace:{job['trace'].id}", trace=job["trace"].id,
+                model=model, prompt_sha=prompt_sha, errors=errors, usage=dict(usage),
+            )
+            _write_item(store, accepted, record)
+            _merge_usage(totals, usage)
+            assertions_total += len(accepted)
+            items_done += 1
 
     store.append(
         "runs",
         [RunRecord(id=ids.new_id("run_"), ts=ids.utc_now(), event="run_end", agent=EXTRACT,
                    run=run_id, model=model, prompt_sha=prompt_sha, usage=totals)],
     )
-    return {"items": len(jobs), "assertions": assertions_total,
+    return {"items": items_done, "assertions": assertions_total,
             "calls": int(totals.get("calls", 0))}
 
 
@@ -230,71 +239,77 @@ def _link_phase(store, items, llm, vocab, version, model) -> dict:
     by = AgentRef(kind="agent", agent=LINK, model=model, prompt_sha=prompt_sha, run=run_id)
 
     judged = judged_pairs(store.home)
-    jobs = []
-    flat_calls = []
-    for trace in items:
-        spans = self_spans(store.home, trace.id)
-        groups = [spans[i : i + 3] for i in range(0, len(spans), 3)]
-        trace_pairs: list[tuple[str, str]] = []
-        calls = []
-        for group in groups:
-            pairs = link_mod.candidate_pairs(store, group, judged)
-            for pair in pairs:
-                judged.add(projection.canonical_pair(*pair))
-            trace_pairs.extend(pairs)
-            if pairs:
-                meta = link_mod.segment_meta(store, pairs)
-                calls.append(
-                    {"pairs": pairs, "user": link_mod.build_user_message(group, pairs, meta)}
-                )
-        jobs.append({"trace": trace, "pairs": trace_pairs, "calls": calls})
-        flat_calls.extend(calls)
-
-    outcomes = _parallel(
-        [
-            lambda call=call: llm.chat_json(
-                system, call["user"], link_mod.LinkResult, agent=LINK
-            )
-            for call in flat_calls
-        ]
-    )
-    by_call = {}
-    for index, call in enumerate(flat_calls):
-        by_call[id(call)] = outcomes[index]
-
     totals: dict = {}
     assertions_total = 0
-    for job in jobs:
-        errors: list[str] = []
-        assertions = []
-        usage: dict = {}
-        for call in job["calls"]:
-            outcome, error = by_call[id(call)]
-            if error:
-                errors.append(error)
-                continue
-            obj, call_usage = outcome
-            _merge_usage(usage, call_usage)
-            assertions.extend(link_mod.link_assertions(obj, call["pairs"], by, version, errors))
-        ctx = validator.context_from_store(store)
-        accepted = _accept(ctx, assertions, errors)
-        pair_records = sorted({projection.canonical_pair(*pair) for pair in job["pairs"]})
-        record = RunRecord(
-            id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent=LINK,
-            run=run_id, unit=f"trace:{job['trace'].id}", trace=job["trace"].id,
-            model=model, prompt_sha=prompt_sha, judged_pairs=pair_records,
-            errors=errors, usage=usage,
+    items_done = 0
+    for start in range(0, len(items), ITEM_BATCH):
+        batch = items[start : start + ITEM_BATCH]
+        jobs = []
+        flat_calls = []
+        for trace in batch:
+            spans = self_spans(store.home, trace.id)
+            groups = [spans[i : i + 3] for i in range(0, len(spans), 3)]
+            trace_pairs: list[tuple[str, str]] = []
+            calls = []
+            for group in groups:
+                pairs = link_mod.candidate_pairs(store, group, judged)
+                for pair in pairs:
+                    judged.add(projection.canonical_pair(*pair))
+                trace_pairs.extend(pairs)
+                if pairs:
+                    meta = link_mod.segment_meta(store, pairs)
+                    calls.append(
+                        {"pairs": pairs, "user": link_mod.build_user_message(group, pairs, meta)}
+                    )
+            jobs.append({"trace": trace, "pairs": trace_pairs, "calls": calls})
+            flat_calls.extend(calls)
+
+        outcomes = _parallel(
+            [
+                lambda call=call: llm.chat_json(
+                    system, call["user"], link_mod.LinkResult, agent=LINK
+                )
+                for call in flat_calls
+            ]
         )
-        _write_item(store, accepted, record)
-        _merge_usage(totals, usage)
-        assertions_total += len(accepted)
+        by_call = {}
+        for index, call in enumerate(flat_calls):
+            by_call[id(call)] = outcomes[index]
+
+        for job in jobs:
+            errors: list[str] = []
+            assertions = []
+            usage: dict = {}
+            for call in job["calls"]:
+                outcome, error = by_call[id(call)]
+                if error:
+                    errors.append(error)
+                    continue
+                obj, call_usage = outcome
+                _merge_usage(usage, call_usage)
+                assertions.extend(
+                    link_mod.link_assertions(obj, call["pairs"], by, version, errors)
+                )
+            ctx = validator.context_from_store(store)
+            accepted = _accept(ctx, assertions, errors)
+            pair_records = sorted({projection.canonical_pair(*pair) for pair in job["pairs"]})
+            record = RunRecord(
+                id=ids.new_id("run_"), ts=ids.utc_now(), event="item_done", agent=LINK,
+                run=run_id, unit=f"trace:{job['trace'].id}", trace=job["trace"].id,
+                model=model, prompt_sha=prompt_sha, judged_pairs=pair_records,
+                errors=errors, usage=usage,
+            )
+            _write_item(store, accepted, record)
+            _merge_usage(totals, usage)
+            assertions_total += len(accepted)
+            items_done += 1
 
     store.append(
         "runs",
         [RunRecord(id=ids.new_id("run_"), ts=ids.utc_now(), event="run_end", agent=LINK,
                    run=run_id, model=model, prompt_sha=prompt_sha, usage=totals)],
     )
-    return {"items": len(jobs), "assertions": assertions_total,
+    return {"items": items_done, "assertions": assertions_total,
             "calls": int(totals.get("calls", 0))}
 
 

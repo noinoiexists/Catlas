@@ -307,6 +307,26 @@ def test_a23_link_metrics(fresh_home, tmp_path):
     assert metrics["degraded"] is True
 
 
+def test_pipeline_checkpoints_each_batch(fresh_home, fake_llm, monkeypatch):
+    from cog.pipeline import run as run_mod
+
+    monkeypatch.setattr(run_mod, "ITEM_BATCH", 2)
+    store = Store(fresh_home)
+    traces = [_trace(f"doc:{i}", f"loc{i}", f"A distinct thought number {i}.") for i in range(5)]
+    _append(store, traces)
+    for _ in range(5):
+        fake_llm.queue("extract-1", {"spans": [], "uptake": []})
+
+    summary = run_pipeline(store, only="extract")
+    assert summary["extract"] == 5
+    done = [
+        record for record in store.iter_runs()
+        if record.event == "item_done" and record.agent == "extract-1"
+    ]
+    assert len(done) == 5  # three batches, every item checkpointed
+    assert {record.unit for record in done} == {f"trace:{trace.id}" for trace in traces}
+
+
 def test_consolidation_is_skipped_without_embed_model(fresh_home, fake_llm, monkeypatch):
     store = Store(fresh_home)
     text = "A thought worth keeping."

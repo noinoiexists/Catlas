@@ -89,3 +89,4 @@ Judgement calls where PLAN.md was ambiguous (`# DECISION:` in code), one line ea
 85. ChatGPT depth computation is iterative, so very deep real conversations cannot hit Python's recursion limit.
 86. A6 real-import spot-check (2026-11-02): 20/20 sampled chat spans matched the raw export on role, trace text, span containment and export-md content; the 10-note half is pending because the vault has no notes yet.
 87. Calibration batches use `--sample` rather than `--limit`, because the oldest traces have almost no earlier corpus for link candidates; A3 exists for this.
+88. Extract and link phases process in bounded batches of `ITEM_BATCH = 32`, writing each item's assertions and `item_done` as its batch completes; this replaces the full-phase barrier that consumed tokens without any checkpoint on the full run.
