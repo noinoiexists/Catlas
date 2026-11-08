@@ -182,6 +182,9 @@ def process(
         return
     if not cfg.embed_model and only in (None, "consolidate"):
         typer.echo("no embedding model configured; semantic search and consolidation disabled")
+    if not cfg.llm_model and planned["total_calls"] > 0:
+        typer.echo("COG_LLM_MODEL is not set.", err=True)
+        raise typer.Exit(1)
     typer.echo(
         f"planned LLM calls: extract {planned['extract_calls']}, "
         f"link {planned['link_calls']}, consolidate <= {planned['consolidate_calls']} "

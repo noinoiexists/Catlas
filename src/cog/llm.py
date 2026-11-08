@@ -41,6 +41,10 @@ class LLM:
         cfg = config_mod.load()
         if not cfg.llm_base_url or not cfg.llm_api_key:
             raise LLMError("COG_LLM_BASE_URL and COG_LLM_API_KEY must be set to call the LLM.")
+        if not cfg.llm_model:
+            # Without this the proxy answers 400 "Invalid model name passed in model=None"
+            # for every item; fail before spending a single request.
+            raise LLMError("COG_LLM_MODEL is not set.")
         self.client = openai.OpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
         self.model = cfg.llm_model
         self.embed_model = cfg.embed_model

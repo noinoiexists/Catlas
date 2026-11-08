@@ -411,6 +411,10 @@ def run_pipeline(
     vocab = validator.load_vocab(store.home)
     version = str(vocab.get("version", "1"))
     planned = planned or plan(store, only, limit, sample)
+    if not cfg.llm_model and (
+        planned["extract_items"] or planned["link_items"] or planned["pending_handles"]
+    ):
+        raise RuntimeError("COG_LLM_MODEL is not set; refusing to send model=None")
 
     summary = {"extract": 0, "link": 0, "consolidate": 0, "calls": 0, "assertions": 0}
     if only in (None, "extract") and planned["extract_items"]:

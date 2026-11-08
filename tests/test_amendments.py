@@ -351,6 +351,16 @@ def test_failed_llm_call_keeps_unit_pending(fresh_home):
         conn.close()
 
 
+def test_llm_fails_fast_without_model(monkeypatch):
+    from cog.llm import LLM, LLMError
+
+    monkeypatch.setenv("COG_LLM_BASE_URL", "http://example.invalid/v1")
+    monkeypatch.setenv("COG_LLM_API_KEY", "test-key")
+    monkeypatch.delenv("COG_LLM_MODEL", raising=False)
+    with __import__("pytest").raises(LLMError):
+        LLM()
+
+
 def test_pipeline_checkpoints_each_batch(fresh_home, fake_llm, monkeypatch):
     from cog.pipeline import run as run_mod
 
