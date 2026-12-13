@@ -2,121 +2,103 @@
 
 ### A cognitive atlas built from the traces you leave behind.
 
-You have already written a great deal about how you think — in chats with machines, in notes, in
-half-finished fragments. Most of it is scattered, unsearchable, and silently rewritten by the tools
-that hold it. Catlas gathers those traces into one immutable record, then builds *careful, cited,
-reviewable* interpretations on top of them.
+You have already written a lot about how you think. Some of it sits in chat logs with models, some
+in notes, some in fragments you saved because they felt important at the time. Most of it is
+scattered across tools that edit, truncate, or lose it without asking. Catlas gathers those traces
+into one record that stays put, then lets models help you read it under rules that are a lot
+stricter than usual.
 
-The system is called **COG**. Its command is `cog`.
+The system is called COG, and the command is `cog`.
 
-> It does not remember for you. It keeps the evidence.
+## Why this exists
 
----
+Ask a model what you think and it will answer. The answer might even be useful. But it usually
+arrives without a clear line between two very different things: what you actually wrote, and what
+the model decided it meant. Once those get mixed together, neither one is easy to audit.
 
-## The premise
+Catlas keeps them apart. Your messages, notes, and dated self-reports are stored as you wrote them,
+and they stay that way. Machine readings are stored separately, with the exact quotes they rely on,
+the agent, model, and prompt that produced them, and a status that comes from your review. The
+record is evidence. The reading is a proposal.
 
-A model that answers questions about your thinking is only as honest as its memory of you. Most
-systems blur the line between what you actually wrote and what a model concluded about you — and
-then present the conclusion with the confidence of a fact.
+That is the whole idea. It sounds obvious until you notice how few tools actually do it.
 
-Catlas is built on the opposite conviction: **the record and the interpretation must never be
-confused.** Your messages, notes, and dated self-reports are preserved exactly, forever. The
-machine's readings of them are hypotheses — attributed, dated, quoted, and reversible. The person
-is the only authority.
+## What the system guarantees
 
-This is not a second brain. It is a *first record*: a place where the evidence of a mind's activity
-is kept intact, so that any interpretation — human or machine — can be held to it.
+These are enforced in the schema, the validator, and the test suite. They are not aspirations.
 
----
+1. It stores traces of you, not a model of you. Nothing claims to represent your mind.
+2. Statements about your inner life exist only as self-reports you wrote. Each one is dated, and a
+   newer one does not erase an older one.
+3. Canonical files are append-only and content-addressed. No code path rewrites or truncates them,
+   and machine output never enters a trace.
+4. Every machine claim cites exact quotes, checked mechanically. A fabricated quote gets rejected,
+   not smoothed over.
+5. Every interpretation records its author: agent, model, prompt hash, run. Its status is computed
+   from your adjudications, never stored as a mutable truth.
+6. Searches and negative claims carry their scope and coverage. Not finding something is not
+   evidence that it isn't there.
+7. Agents cannot rewrite history or supersede assertions. Only you can, through review.
+8. AI-assistant text is never treated as your thought. Authorship is tracked span by span.
+9. Handles are provisional. Nothing is merged automatically.
+10. Anything derived can be rebuilt from the canonical record, deterministically and without an LLM.
 
-## The compact
+The full version is in [PLAN.md §1](PLAN.md).
 
-These are not guidelines. They are enforced in the schema, the validator, and the test suite.
+## What it doesn't do
 
-1. **The system holds traces of you, never you.** It stores what you wrote. It never claims to
-   represent your mind.
-2. **Statements about your inner life exist only as self-reports you wrote**, each dated, each
-   authoritative for its moment — and none erasing an earlier one.
-3. **Canonical files are append-only and content-addressed.** Nothing is rewritten or truncated.
-   Machine output never enters a trace.
-4. **Every machine assertion cites exact quotes**, checked mechanically. A fabricated quote is a
-   rejected assertion, not a plausible sentence.
-5. **Every interpretation carries its author**: which agent, which model, which prompt hash, which
-   run — and a status that is computed, never stored as a mutable truth.
-6. **Absence of evidence is not evidence of absence.** Every search and negative claim carries its
-   scope and coverage.
-7. **Agents cannot rewrite history.** They cannot supersede assertions. Only you can, by review.
-8. **AI-assistant text is never treated as your thought.** Authorship is tracked span by span.
-9. **Handles are provisional.** Nothing is ever merged automatically; a grouping earns its status
-   through your endorsement.
-10. **Everything derived can be rebuilt** — deterministically, without an LLM. The record is the
-    source; the index is only a view.
+No web UI. No graph database. No background daemon. No personality profile. It will not tell you
+who you "really" are, and it will not merge two ideas because their embeddings happen to be close.
 
-The full constitution lives in [PLAN.md §1](PLAN.md).
-
----
-
-## What it refuses to be
-
-No web UI. No graph database. No autonomous daemon. No personality profile. No "you are
-fundamentally a…" machine. No silent merges, no self-authored history, no unquoted claims.
-
-The refusal is the design. A system that could say anything about you is a system whose record
-cannot be trusted.
-
----
+None of that is an oversight. The limits are what make the rest worth trusting.
 
 ## How it works
 
 ```
-  your exports / vault / fragments
-              │
-              ▼
-      ┌───────────────┐
-      │  importers    │   ChatGPT · Claude · Obsidian · plain text · CLI
-      └───────────────┘
-              │
-              ▼
-   immutable traces + spans        canonical, append-only, git-committed
-   content-addressed blobs         (never rewritten, never truncated)
-              │
-              ▼
-   derived projection              SQLite + FTS5, rebuildable, no LLM required
-              │
-              ▼
-   processing pipeline             extract · link · consolidate
-              │                     every claim quoted and validated
-              ▼
-   human review                    endorse · reject · refine · unsure
-              │
-              ▼
-   MCP server                      seven read tools + one write proposal
-                                   scope-first, citation-first answers
+  your exports, notes, fragments
+              |
+              v
+      +---------------+
+      |   importers   |   ChatGPT, Claude, Obsidian, plain text, CLI
+      +---------------+
+              |
+              v
+   immutable traces and spans      append-only, content-addressed, git-committed
+   raw source blobs                never rewritten, never truncated
+              |
+              v
+   derived projection              SQLite with FTS5, rebuildable without an LLM
+              |
+              v
+   processing pipeline             extract, link, consolidate
+              |                     every claim quoted and validated
+              v
+   human review                    endorse, reject, refine, unsure
+              |
+              v
+   MCP server                      seven read tools, one write proposal
+                                   answers with scope and citations first
 ```
 
-- **Ingestion** segments each trace deterministically and records exact character offsets.
-- **Projection** builds a relational and full-text index that can be deleted and rebuilt at any
-  time, yielding identical ordered table dumps.
-- **Processing** reads canonical spans and proposes units, relations, handles, tensions, and
-  authorship notes. Each proposal passes a validator: unknown IDs, missing quotes, invalid
-  predicates, and identity-style glosses are caught before anything is written.
-- **Review** is the human bottleneck, by design. Proposals are queued by risk and confidence;
-  every verdict is itself an append-only adjudication.
-- **MCP** exposes the record to a model with instructions that forbid it from confusing the record
-  with the person: cite spans, state scope, offer interpretations without asserting them.
-
----
+Ingestion cuts each trace into spans at exact character offsets using a frozen segmenter. The
+projection builds a relational and full-text index you can delete and rebuild whenever you want,
+and you get the same ordered tables back. Processing reads canonical spans and proposes units,
+relations, handles, tensions, and authorship notes. Every proposal goes through a validator first,
+so unknown IDs, missing quotes, invalid predicates, and identity-style glosses get caught before
+they are written. Review is where you accept, reject, or refine those proposals, and each verdict
+becomes its own append-only record. The MCP server exposes all of it to a model with instructions
+that make the record/person distinction hard to ignore.
 
 ## Quick start
 
-Requirements: Python ≥ 3.12 and [uv](https://docs.astral.sh/uv/). Configuration is environment
-only — there is no config file.
+You need Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). Configuration is
+environment-only, so there is no config file to hunt down.
 
 ```bash
 uv sync
 
-export COG_HOME="$HOME/cogdata"        # canonical record home (its own git repo)
-export COG_VAULT="$HOME/vault"         # optional: Obsidian vault / notes
+export COG_HOME="$HOME/cogdata"        # canonical record home, its own git repo
+export COG_VAULT="$HOME/vault"         # optional: Obsidian vault or notes folder
 
 uv run cog init
 
@@ -126,77 +108,68 @@ uv run cog import vault                # uses COG_VAULT
 uv run cog add "a fragment worth keeping"
 
 uv run cog rebuild                     # deterministic derived index
-uv run cog embed                       # optional; enables semantic search
+uv run cog embed                       # optional, enables semantic search
 uv run cog process --limit 40          # LLM proposals, validated and logged
-uv run cog review                      # endorse / reject / refine
+uv run cog review                      # endorse, reject, refine
 uv run cog status
-uv run cog verify                      # integrity: nothing rewritten, nothing dangling
+uv run cog verify                      # check that nothing was rewritten or left dangling
 ```
 
-Point a model at it over MCP:
+To query it from a model, register the MCP server:
 
 ```bash
 claude mcp add cog -- uv run --directory /path/to/Catlas cog mcp
 ```
 
-For deep questions, use the built-in `investigate` prompt: restate the question against the
-record, search in several ways, form competing readings, hunt counter-evidence, check base rates,
-and answer in four sections — **SCOPE / IN THE RECORD / INTERPRETATION / NOT DETERMINABLE FROM
-THE RECORD**.
+For open-ended questions, use the built-in `investigate` prompt. It makes the model restate the
+question against the record, search several ways, form competing readings, look for
+counter-evidence, check base rates, and answer in four sections: SCOPE, IN THE RECORD,
+INTERPRETATION, NOT DETERMINABLE FROM THE RECORD.
 
 ### Configuration
 
 | Variable | Purpose |
 |---|---|
 | `COG_HOME` | canonical data home (required) |
-| `COG_VAULT` | notes vault, enables `import vault` and generated views |
+| `COG_VAULT` | notes vault, enables vault import and generated views |
 | `COG_LLM_BASE_URL` | OpenAI-compatible endpoint for processing |
 | `COG_LLM_API_KEY` | credential for that endpoint |
 | `COG_LLM_MODEL` | model alias used by the pipeline |
-| `COG_EMBED_MODEL` | embedding model; unset disables semantic search cleanly |
-| `COG_LLM_CONCURRENCY` | parallel pipeline calls (default 4) |
+| `COG_EMBED_MODEL` | embedding model; leave it unset to disable semantic search |
+| `COG_LLM_CONCURRENCY` | parallel pipeline calls, default 4 |
 
-No LLM is required to import, rebuild, search by keyword, review, verify, or export. The record
-stands on its own.
+You don't need an LLM to import, rebuild, search by keyword, review, verify, or export. The record
+works on its own.
 
----
-
-## The repository
+## What's in the repo
 
 | Path | What lives there |
 |---|---|
-| `PLAN.md` | the binding specification — constitution, formats, pipeline, build order |
+| `PLAN.md` | the binding spec: constitution, formats, pipeline, build order |
 | `DECISIONS.md` | every judgement call the spec left open, one line each |
-| `src/cog/` | the system: store, importers, projection, search, validator, pipeline, MCP |
-| `tests/` | the contract, including `FakeLLM` — no test ever calls a real model |
-| `data/`, `vault/`, `imports/`, `exports/` | local working data (ignored by git) |
-| `calibration/` | real-data validation logs and review worklists |
+| `src/cog/` | store, importers, projection, search, validator, pipeline, MCP server |
+| `tests/` | the contract, including `FakeLLM`; no test calls a real model |
+| `data/`, `vault/`, `imports/`, `exports/` | local working data, ignored by git |
+| `calibration/` | real-data checks and review worklists |
 
-The canonical record is *not* in this repository. It lives in `$COG_HOME` as its own git
-repository, so the history of the archive is itself auditable.
-
----
+The canonical record is not in this repository. It lives in `$COG_HOME` as its own git repo, so the
+archive has its own auditable history.
 
 ## Where it stands
 
-Build steps 1–9 are implemented and covered by tests. Step 10 — calibration on real exports — is
-underway: import fidelity is spot-checked against the raw sources, relation proposals are being
-reviewed for precision, and prompts are tuned until the record earns trust rather than assuming
-it. The exit criteria are numeric, not vibes: reviewed-relation precision, authorship accuracy,
-and exact-match spot checks against the source export.
+Steps 1 through 9 are built and tested. Step 10 is the part that actually decides whether any of
+this is good: importing real exports and checking the output against the sources. The import
+fidelity checks pass on sampled chat spans so far, relation proposals are being reviewed for
+precision, and prompts get revised when they don't hold up. It is slower and less fun than writing
+the system, and it is the only way to know whether the thing works.
 
-The aim is not a finished product. It is a *trustworthy instrument* — one that gets more useful
-as the record grows and more honest as the questions get harder.
+I don't think a tool like this is ever finished. The useful version is one that gets a little more
+trustworthy with use and stays honest when the questions get harder.
 
----
+## A closing note
 
-## The wager
+None of this makes the system smart. It makes it accountable. You get fewer confident answers, and
+in exchange every answer can be traced back to something you actually wrote. For a record of your
+own thinking, that seems like the right trade.
 
-Your thinking is not a dataset, and this system will never pretend otherwise. But between the
-chatter of daily tools and the silence of everything you never wrote down, there is a real,
-fragile record of what you noticed, questioned, changed your mind about, and returned to.
-
-Catlas exists to keep that record whole — and to let machines help you read it without ever
-letting them speak as you.
-
-**The trace is immutable. The interpretation is provisional. The person is the authority.**
+The trace stays fixed. The reading can change. You get the final say.
