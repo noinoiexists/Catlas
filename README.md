@@ -1,27 +1,25 @@
 # Catlas
 
-### A cognitive atlas built from the traces you leave behind.
+### A cognitive atlas of your mind
 
-You have already written a lot about how you think. Some of it sits in chat logs with models, some
-in notes, some in fragments you saved because they felt important at the time. Most of it is
-scattered across tools that edit, truncate, or lose it without asking. Catlas gathers those traces
-into one record that stays put, then lets models help you read it under rules that are a lot
-stricter than usual.
+Every conversation, late-night thought, half-formed idea, and question leaves a trace of how you think. Over time, those traces become a record of your intellectual life unfolding. Except they're scattered across chat histories, notes, and forgotten files, often altered, buried, or lost.
+
+**Catlas brings them together.** It turns the fragments of your thinking into a persistent, searchable, and auditable record, one you can revisit, explore, and use AI to make sense of.
 
 The system is called COG, and the command is `cog`.
 
 ## Why this exists
 
-Ask a model what you think and it will answer. The answer might even be useful. But it usually
-arrives without a clear line between two very different things: what you actually wrote, and what
-the model decided it meant. Once those get mixed together, neither one is easy to audit.
+Ask an AI model what kind of thinker you are, how your ideas have evolved, or what patterns run through your thoughts. It will give you an answer. It might even be remarkably insightful.
 
-Catlas keeps them apart. Your messages, notes, and dated self-reports are stored as you wrote them,
-and they stay that way. Machine readings are stored separately, with the exact quotes they rely on,
-the agent, model, and prompt that produced them, and a status that comes from your review. The
-record is evidence. The reading is a proposal.
+But how much of that answer comes from something you actually said, and how much comes from the model connecting dots, filling gaps, or simply guessing? The distinction is often invisible. A plausible interpretation can quietly become an assumed fact about you.
 
-That is the whole idea. It sounds obvious until you notice how few tools actually do it.
+Catlas is built to prevent that.
+
+It keeps **what you said** and **what a machine thinks it means** as two fundamentally separate things. Your original messages, notes, and dated self-reports are preserved as evidence. AI-generated interpretations live in a separate layer, accompanied by the exact passages they rely on, the model and prompt that produced them, and a review status determined by you.
+
+This means a model can suggest that two ideas are connected, notice a recurring pattern, or offer a reading of something you wrote years ago. But it cannot quietly turn that interpretation into your history. You can inspect where it came from, challenge it, accept it, or leave it unresolved.
+
 
 ## What the system guarantees
 
